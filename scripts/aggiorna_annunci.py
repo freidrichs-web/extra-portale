@@ -49,7 +49,6 @@ if TARGET_AREA:
                         break
         REGIONI = [(TARGET_AREA, city_key or TARGET_AREA)]
 
-
 HEADER = [
     "ID", "Contratto", "Categoria", "Tipologia", "Titolo", "Prezzo_EUR", "Storico_Prezzi",
     "Superficie_m2", "Locali", "Camere", "Bagni", "Piano", "Condizioni", "Regione",
@@ -278,26 +277,11 @@ def main():
                     break
             if interrupted:
                 break
-    
-    try:
-        print(f"Avvio aggiornamento annunci privati (già visti nel ciclo: {len(run_ids)})...", flush=True)
-        for rname, rkey in REGIONI:
-            for co in CONTRATTI:
-                for ca in CATEGORIE:
-                    if interrupted:
-                        break
-                    n = scrape_node(rname, rkey, co, ca, "region")
-                    if n > 0:
-                        print(f"{rname} [{co}/{ca}]: +{n} nuovi annunci", flush=True)
-                if interrupted:
-                    break
-            if interrupted:
-                break
 
         f_state.close()
         f_run.close()
 
-        if not interrupted:
+        if not interrupted and not TARGET_AREA:
             rimossi = 0
             for root, _, files in os.walk(DATA_DIR):
                 for fn in files:
@@ -323,7 +307,7 @@ def main():
                 os.remove(RUN_IDS_FILE)
             print(f"GIRO COMPLETO TERMINATO! Attivi: {len(run_ids)} | Nuovi rimossi: {rimossi}", flush=True)
         else:
-            print("Sessione salvata a metà ciclo: riprenderà automaticamente alla prossima esecuzione.", flush=True)
+            print("Sessione completata per l'area richiesta.", flush=True)
     finally:
         if server_proc:
             server_proc.terminate()
@@ -331,4 +315,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
