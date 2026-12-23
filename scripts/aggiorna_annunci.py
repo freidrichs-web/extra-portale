@@ -95,9 +95,11 @@ def api_get(path):
             data = json.loads(raw.decode("utf-8"))
             if resp.status == 200 and isinstance(data, dict):
                 return data, False
+            print(f"DEBUG HTTP {resp.status} su {path}: {str(data)[:200]}", flush=True)
             if "blocked" in str(data).lower() or resp.status in (403, 502):
                 return None, True
-        except Exception:
+        except Exception as e:
+            print(f"DEBUG ERRORE su {path}: {e}", flush=True)
             conn = None
     return None, False
 
