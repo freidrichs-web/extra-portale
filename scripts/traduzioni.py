@@ -66,6 +66,10 @@ TIPOLOGIA = {
     "Car - bike parking": "Posto auto - moto",
     "Parking space": "Posto auto",
     "Storage Space": "Magazzino",
+    "Storage space": "Magazzino",
+    "Storage room": "Deposito",
+    "Cellar": "Cantina",
+    "Basement": "Cantina",
     "Room": "Stanza",
 }
 

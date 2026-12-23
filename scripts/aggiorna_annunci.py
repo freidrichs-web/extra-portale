@@ -22,7 +22,7 @@ ZONE_FILE = os.path.join(DATA_DIR, "tutte_le_zone_immobiliare.txt")
 ANNUNCI_DIR = os.path.join(DATA_DIR, "Annunci")
 
 CONTRATTI = ("sale", "rent", "auction")
-CATEGORIE = ("residential", "land", "garages", "shops", "offices", "warehouses", "buildings")
+CATEGORIE = ("residential", "land", "garages", "shops", "offices", "warehouses", "buildings", "storage")
 OGGI = date.today().isoformat()
 START_TIME = time.time()
 MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60
