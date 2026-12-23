@@ -128,7 +128,7 @@ def process_new_cities():
 def update_latest(src, csv_p, tm, is_z=False):
     if not os.path.exists(src): return
     decompress_csv(csv_p)
-    ex_t, nodata, months = set(), set(), set()
+    ex_t, nodata, presenti = set(), set(), set()
     fe = os.path.exists(csv_p)
     if fe:
         with open(csv_p, encoding="utf-8-sig") as f:
@@ -140,7 +140,7 @@ def update_latest(src, csv_p, tm, is_z=False):
                 else: continue
                 if m in ("NO_DATA", "N/A"): nodata.add((k, c))
                 else:
-                    months.add(m)
+                    presenti.add((k, c, m))
                     if m == tm: ex_t.add((k, c))
     if tm and len(ex_t) > 1000:
         log(f"   -> {os.path.basename(csv_p)}: mese {tm} gia presente. Salto.")
@@ -168,7 +168,7 @@ def update_latest(src, csv_p, tm, is_z=False):
         if isinstance(d, dict) and d.get("series"):
             last = d["series"][-1]
             m, pr = last.get("month"), last.get("average_per_m2")
-            if m and m not in months:
+            if m and (k, c, m) not in presenti:
                 return [it[0], it[1], it[2], it[3], k, c, m, pr] if is_z else [it[0], it[1], k, c, m, pr]
         return None
     with ThreadPoolExecutor(max_workers=20) as ex:

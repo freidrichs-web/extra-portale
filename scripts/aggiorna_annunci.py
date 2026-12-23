@@ -68,7 +68,8 @@ req_count = 0
 def start_api_server():
     server_script = os.path.join(BASE_DIR, "scraper_engine", "run.py")
     if not os.path.exists(server_script):
-        return None
+        print("ERRORE: scraper_engine/run.py non trovato, nessun aggiornamento.", flush=True)
+        sys.exit(1)
     proc = subprocess.Popen(
         [sys.executable, server_script],
         stdout=subprocess.DEVNULL,
@@ -83,7 +84,11 @@ def start_api_server():
                 return proc
         except Exception:
             time.sleep(1)
-    return proc
+    # senza server ogni richiesta fallisce: meglio fermarsi che segnare tutto come vuoto
+    proc.terminate()
+    print("ERRORE: il server API dello scraper non è partito, nessun aggiornamento.", flush=True)
+    sys.exit(1)
+
 def api_get(path):
     global conn, req_count
     req_count += 1
@@ -129,6 +134,10 @@ def load_lookups():
 
     return cities_by_prov, zones_by_city
 
+# Con una regione della lista i file vanno sempre nella sua cartella: il workflow salva solo
+# immobiliare/<regione>/ e il controllo dei rimossi guarda solo lì.
+REGION_FOLDER = safe_name(REGIONI[0][0]) if match_reg else None
+
 def save_results_grouped(results, run_ids, f_run):
     grouped = {}
     for it in results:
@@ -142,7 +151,7 @@ def save_results_grouped(results, run_ids, f_run):
         loc = it.get("location") or {}
         path = os.path.join(
             DATA_DIR,
-            safe_name(loc.get("region")),
+            REGION_FOLDER or safe_name(loc.get("region")),
             safe_name(loc.get("province")),
             safe_name(loc.get("city")) + ".csv",
         )
@@ -229,7 +238,12 @@ def main():
             interrupted = True
             return 0
 
-        if not d1 or not d1.get("results"):
+        if d1 is None:
+            # errore (timeout, 429, risposta non valida): il nodo NON è fatto, si riprova al prossimo giro
+            print(f"ERRORE su {node_id}: interrompo per non segnare annunci come rimossi.", flush=True)
+            interrupted = True
+            return 0
+        if not d1.get("results"):
             f_state.write(node_id + "\n")
             f_state.flush()
             done_nodes.add(node_id)
@@ -264,7 +278,11 @@ def main():
                 print("PAUSA ANTI-BOT: salvataggio progressi parziali e chiusura pulita.", flush=True)
                 interrupted = True
                 return n_new
-            if dp and dp.get("results"):
+            if dp is None:
+                print(f"ERRORE pagina {pg} di {node_id}: interrompo, il nodo si rifà al prossimo giro.", flush=True)
+                interrupted = True
+                return n_new
+            if dp.get("results"):
                 n_new += save_results_grouped(dp["results"], run_ids, f_run)
 
         f_state.write(node_id + "\n")
@@ -292,7 +310,19 @@ def main():
         if not interrupted and (not TARGET_AREA or match_reg):
             rimossi = 0
             scan_dir = os.path.join(DATA_DIR, safe_name(REGIONI[0][0])) if match_reg else DATA_DIR
+            attivi_prima = 0
             for root, _, files in os.walk(scan_dir):
+                for fn in files:
+                    if fn.endswith(".csv"):
+                        with open(os.path.join(root, fn), encoding="utf-8-sig") as f:
+                            attivi_prima += sum(1 for r in csv.reader(f, delimiter=";") if len(r) > 25 and r[25] == "Attivo")
+            visti = len(run_ids)
+            # se in questo giro si è visto meno della metà degli annunci attivi, è quasi sempre un blocco
+            # o un errore del sito, non una vendita in massa: non si segna niente come rimosso
+            if attivi_prima >= 20 and visti < attivi_prima * 0.5:
+                print(f"ATTENZIONE: visti {visti} annunci su {attivi_prima} attivi: salto la marcatura dei rimossi.", flush=True)
+                scan_dir = None
+            for root, _, files in (os.walk(scan_dir) if scan_dir else []):
                 for fn in files:
                     if not fn.endswith(".csv"):
                         continue
