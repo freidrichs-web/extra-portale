@@ -1,0 +1,26 @@
+name: Prova Idealista
+
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/prova_idealista.yml", "scripts/prova_idealista.py"]
+
+jobs:
+  prova:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Motore idealista-scraper
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh repo clone omkarcloud/idealista-scraper idealista_engine -- --depth 1
+          pip install -r idealista_engine/requirements.txt
+      - name: Prova
+        env:
+          IDEALISTA_PROXY: ${{ secrets.IDEALISTA_PROXY }}
+        run: python scripts/prova_idealista.py
