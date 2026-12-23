@@ -17,7 +17,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: freidrichs-web/dati-extra-portale
-          token: ${{ secrets.DATA_REPO_TOKEN }}
+          token: ${{ secrets.EXTRA_TOKEN }}
           path: private_repo
 
       - name: Setup Python
