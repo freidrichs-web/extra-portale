@@ -17,7 +17,7 @@ ZONE_FILE = os.path.join(DATA_DIR, "tutte_le_zone_immobiliare.txt")
 STATE_FILE = os.path.join(DATA_DIR, ".stato_italia.txt")
 RUN_IDS_FILE = os.path.join(DATA_DIR, ".id_giro_corrente.txt")
 
-CONTRATTI = ("sale", "rent")
+CONTRATTI = ("sale", "rent", "auction")
 CATEGORIE = ("residential", "land", "garages", "shops", "offices", "warehouses", "buildings")
 OGGI = date.today().isoformat()
 START_TIME = time.time()
