@@ -268,11 +268,24 @@ def chiave_regione(nome):
             return f"region:{r['id']}"
     return None
 
+def stessa_regione(nome_api, nome_job):
+    """'Friuli Venezia Giulia' = 'Friuli-Venezia Giulia', "Valle d'Aosta/Vallée d'Aoste" = "Valle d'Aosta" """
+    a, b = _fold(str(nome_api or "").split("/")[0]), _fold(nome_job)
+    return bool(a) and (a == b or a.startswith(b) or b.startswith(a))
+
+scartati_altre_regioni = 0
+
 def save_results_grouped(results, run_ids, f_run, tag=None):
+    global scartati_altre_regioni
     grouped = {}
     for it in results:
         aid = str(it.get("id", ""))
         if not aid:
+            continue
+        # le ricerche per zona possono sconfinare (es. "Parco Nazionale d'Abruzzo" dal Molise):
+        # un annuncio di un'altra regione lo salva il job di quella regione, non questo
+        if REGION_FOLDER and not stessa_regione((it.get("location") or {}).get("region"), REGIONI[0][0]):
+            scartati_altre_regioni += 1
             continue
         if aid not in run_ids:
             run_ids.add(aid)
@@ -502,6 +515,7 @@ def main():
                 os.remove(STATE_FILE)
             if os.path.exists(RUN_IDS_FILE):
                 os.remove(RUN_IDS_FILE)
+            print(f"Annunci di altre regioni scartati: {scartati_altre_regioni}", flush=True)
             print(f"GIRO COMPLETO TERMINATO! Attivi: {len(run_ids)} | Nuovi rimossi: {rimossi}", flush=True)
         else:
             print("Sessione completata per l'area richiesta.", flush=True)
