@@ -249,12 +249,12 @@ def main():
                 done_nodes.add(node_id)
                 return sub
 
-        n_new = save_results_grouped(d1["results"], run_ids, f_run)
+                n_new = save_results_grouped(d1["results"], run_ids, f_run)
         for pg in range(2, min(tp, 80) + 1):
             if time.time() - START_TIME > MAX_RUNTIME_SEC:
                 interrupted = True
                 return n_new
-                        qp = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}{extra}&page={pg}"
+            qp = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}{extra}&page={pg}"
             dp, blk = api_get(qp)
             if blk:
                 print("PAUSA ANTI-BOT: salvataggio progressi parziali e chiusura pulita.", flush=True)
