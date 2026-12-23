@@ -150,7 +150,10 @@ def _avvia_motore(proxy):
 def _rifiuto(status, data):
     """True se è il sito a rifiutare (anti-bot, 403, 429, motore in pausa), non il proxy a non arrivarci."""
     msg = str(data).lower()
-    return status == 503 or "blocked" in msg or "anti-bot" in msg or " 403" in msg or " 429" in msg
+    if "request failed" in msg:       # errore di rete (proxy spento, timeout): non è il sito che rifiuta
+        return False
+    # solo i codici HTTP veri: "after 4291 ms" in un errore di curl non è un 429
+    return status == 503 or "blocked" in msg or "anti-bot" in msg or re.search(r"\bhttp (403|429)\b", msg) is not None
 
 
 def _scegli_proxy(max_proxy):
@@ -191,12 +194,21 @@ def start_api_server():
 def _cambia_proxy():
     """Il proxy in uso non arriva più al sito: si passa al successivo (solo con i proxy pubblici)."""
     global cambi_proxy
-    if PROXY_FISSO or not proxy_in_uso or cambi_proxy >= MAX_CAMBI_PROXY:
+    if PROXY_FISSO or not proxy_in_uso:
         return False
+    if cambi_proxy >= MAX_CAMBI_PROXY:
+        print("Troppi proxy spenti: continuo con la connessione diretta.", flush=True)
+        _avvia_motore(None)
+        return True
     cambi_proxy += 1
     proxy_it.scarta(proxy_in_uso)
     print(f"Il proxy {proxy_in_uso} non risponde più: ne cerco un altro ({cambi_proxy}/{MAX_CAMBI_PROXY}).", flush=True)
-    return bool(_scegli_proxy(MAX_PROXY_ALL_AVVIO))
+    if _scegli_proxy(MAX_PROXY_ALL_AVVIO):
+        return True
+    # nessun altro proxy arriva al sito: si continua con la connessione diretta, come prima dei proxy
+    print("Nessun altro proxy utilizzabile: continuo con la connessione diretta.", flush=True)
+    _avvia_motore(None)
+    return True
 
 
 def api_get(path):
