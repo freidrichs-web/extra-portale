@@ -241,9 +241,9 @@ def main():
             elif level == "city" and loc_key in zones_by_city:
                 sub = sum(scrape_node(zn, zk, contr, cat, "zone") for zn, zk in zones_by_city[loc_key])
 
-            if interrupted:
+                        if interrupted:
                 return sub
-                if sub > 0:
+            if sub > 0:
                 f_state.write(node_id + "\n")
                 f_state.flush()
                 done_nodes.add(node_id)
@@ -262,6 +262,11 @@ def main():
                 return n_new
             if dp and dp.get("results"):
                 n_new += save_results_grouped(dp["results"], run_ids, f_run)
+
+        f_state.write(node_id + "\n")
+        f_state.flush()
+        done_nodes.add(node_id)
+        return n_new
 
     try:
         print(f"Avvio aggiornamento annunci privati su {REGIONI} (già visti nel ciclo: {len(run_ids)})...", flush=True)
