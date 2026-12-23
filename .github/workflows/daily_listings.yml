@@ -1,0 +1,50 @@
+name: Aggiornamento Notturno Annunci Privati
+
+on:
+  schedule:
+    - cron: '0 1 * * *' # Ogni notte alle 01:00 UTC (02:00 ora italiana)
+  workflow_dispatch:    # Avvio manuale dalla scheda Actions
+
+jobs:
+  update-private-listings:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository pubblica
+        uses: actions/checkout@v4
+
+      - name: Checkout repository privata
+        uses: actions/checkout@v4
+        with:
+          repository: freidrichs-web/dati-extra-portale
+          token: ${{ secrets.EXTRA_TOKEN }}
+          path: private_repo
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Clona e installa motore scraper
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh repo clone omkarcloud/immobiliare-it-scraper scraper_engine
+          pip install -r scraper_engine/requirements.txt
+
+      - name: Esegui aggiornamento annunci privati
+        env:
+          IMMOBILIARE_IT_PROXY: ${{ secrets.IMMOBILIARE_IT_PROXY }}
+        run: |
+          cp -r private_repo/immobiliare ./immobiliare
+          python scripts/aggiorna_annunci.py
+          rm -rf private_repo/immobiliare
+          mv ./immobiliare private_repo/immobiliare
+
+      - name: Salva e carica nella repository privata
+        working-directory: private_repo
+        run: |
+          git config --local user.email "41898282+github-actions[bot]@https://github.com"
+          git config --local user.name "github-actions[bot]"
+          git add immobiliare/
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento annunci privati $(date +'%Y-%m-%d')" && git push)
