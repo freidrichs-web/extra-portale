@@ -11,6 +11,8 @@ import unicodedata
 import urllib.parse
 from datetime import date
 
+from traduzioni import traduci_riga
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "immobiliare")
 COMUNI_FILE = os.path.join(DATA_DIR, "tutti_i_comuni_immobiliare.txt")
@@ -202,7 +204,8 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
                     if r:
                         while len(r) < len(HEADER):
                             r.append("")
-                        local_db[str(r[0])] = r[:len(HEADER)]
+                        # anche le righe vecchie passano dalla traduzione (file salvati in inglese)
+                        local_db[str(r[0])] = traduci_riga(r[:len(HEADER)], COL)
 
         for it in items:
             aid = str(it.get("id"))
@@ -236,6 +239,7 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
                 # le colonne delle ricerche speciali restano quelle già trovate
                 *(vecchio[COL[c]] if vecchio else "" for c in ("Proprieta", "A_reddito", "Lusso")),
             ]
+            traduci_riga(local_db[aid], COL)   # tipologia, categoria, piano, titolo in italiano
             if tag:
                 local_db[aid][COL[tag[0]]] = tag[1]
 
