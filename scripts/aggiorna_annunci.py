@@ -14,8 +14,6 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "immobiliare")
 COMUNI_FILE = os.path.join(DATA_DIR, "tutti_i_comuni_immobiliare.txt")
 ZONE_FILE = os.path.join(DATA_DIR, "tutte_le_zone_immobiliare.txt")
-STATE_FILE = os.path.join(DATA_DIR, ".stato_italia.txt")
-RUN_IDS_FILE = os.path.join(DATA_DIR, ".id_giro_corrente.txt")
 
 CONTRATTI = ("sale", "rent", "auction")
 CATEGORIE = ("residential", "land", "garages", "shops", "offices", "warehouses", "buildings")
@@ -33,7 +31,15 @@ REGIONI = [
     ("Valle d'Aosta", "region:vda"), ("Veneto", "region:ven")
 ]
 
+def safe_name(s):
+    return re.sub(r'[\\/*?:"<>|]', "_", (s or "Altro").strip()) or "Altro"
+
 TARGET_AREA = os.environ.get("TARGET_AREA", "").strip()
+SUFFIX = f"_{safe_name(TARGET_AREA)}" if TARGET_AREA else ""
+STATE_FILE = os.path.join(DATA_DIR, f".stato{SUFFIX}.txt")
+RUN_IDS_FILE = os.path.join(DATA_DIR, f".id_giro{SUFFIX}.txt")
+
+match_reg = []
 if TARGET_AREA:
     match_reg = [r for r in REGIONI if r[0].lower() == TARGET_AREA.lower() or r[1].lower() == TARGET_AREA.lower()]
     if match_reg:
@@ -57,9 +63,7 @@ HEADER = [
 ]
 
 conn = None
-
-def safe_name(s):
-    return re.sub(r'[\\/*?:"<>|]', "_", (s or "Altro").strip()) or "Altro"
+req_count = 0
 
 def start_api_server():
     server_script = os.path.join(BASE_DIR, "scraper_engine", "run.py")
@@ -80,7 +84,6 @@ def start_api_server():
         except Exception:
             time.sleep(1)
     return proc
-req_count = 0
 def api_get(path):
     global conn, req_count
     req_count += 1
@@ -286,9 +289,10 @@ def main():
         f_state.close()
         f_run.close()
 
-        if not interrupted and not TARGET_AREA:
+        if not interrupted and (not TARGET_AREA or match_reg):
             rimossi = 0
-            for root, _, files in os.walk(DATA_DIR):
+            scan_dir = os.path.join(DATA_DIR, safe_name(REGIONI[0][0])) if match_reg else DATA_DIR
+            for root, _, files in os.walk(scan_dir):
                 for fn in files:
                     if not fn.endswith(".csv"):
                         continue
