@@ -266,6 +266,20 @@ def main():
         return n_new
 
     try:
+        print(f"Avvio aggiornamento annunci privati su {REGIONI} (già visti nel ciclo: {len(run_ids)})...", flush=True)
+        for rname, rkey in REGIONI:
+            for co in CONTRATTI:
+                for ca in CATEGORIE:
+                    if interrupted:
+                        break
+                    n = scrape_node(rname, rkey, co, ca, "region")
+                    print(f"{rname} ({rkey}) [{co}/{ca}]: +{n} nuovi annunci", flush=True)
+                if interrupted:
+                    break
+            if interrupted:
+                break
+    
+    try:
         print(f"Avvio aggiornamento annunci privati (già visti nel ciclo: {len(run_ids)})...", flush=True)
         for rname, rkey in REGIONI:
             for co in CONTRATTI:
