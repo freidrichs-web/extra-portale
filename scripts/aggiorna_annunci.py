@@ -12,6 +12,7 @@ import urllib.parse
 from datetime import date
 
 from traduzioni import traduci_riga
+from aggiorna_mensile import REGIONE_DI   # provincia -> regione
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "immobiliare")
@@ -217,6 +218,9 @@ def api_get(path):
             if resp.status == 200 and isinstance(data, dict):
                 return data, False
             print(f"DEBUG HTTP {resp.status} su {path}: {str(data)[:200]}", flush=True)
+            if resp.status == 404:
+                # luogo che il sito non conosce: si salta (non è un errore di rete né un blocco)
+                return {"results": [], "luogo_sconosciuto": True}, False
             if _rifiuto(resp.status, data):
                 return None, True
             # errore di rete del motore (proxy spento, timeout): si cambia proxy e si riprova
@@ -267,6 +271,24 @@ def chiave_regione(nome):
         if r.get("type") == "region" and r.get("id") and _fold(nome) in {_fold(r.get("name")), _fold((r.get("slug") or "").replace("_", " "))}:
             return f"region:{r['id']}"
     return None
+
+_chiavi_provincia = {}
+
+def chiave_provincia(nome, chiave_reg):
+    """Nome di una provincia (come in tutti_i_comuni_immobiliare.txt) -> region:<id>/province:<id>.
+    Per nome il motore preferisce il comune omonimo ("Salerno" città, non la provincia)."""
+    if nome in _chiavi_provincia:
+        return _chiavi_provincia[nome]
+    k = None
+    d, _ = api_get(f"/locations/autocomplete?query={urllib.parse.quote(nome)}&limit=20")
+    for r in (d or {}).get("results") or []:
+        if r.get("type") == "province" and r.get("id") and _fold(nome) in {_fold(r.get("name")), _fold((r.get("slug") or "").replace("_", " "))}:
+            reg = next((x.get("id") for x in r.get("parents") or [] if x.get("type") == "region"), None) \
+                or chiave_reg.split(":", 1)[-1]
+            k = f"region:{reg}/province:{r['id']}"
+            break
+    _chiavi_provincia[nome] = k
+    return k
 
 def stessa_regione(nome_api, nome_job):
     """'Friuli Venezia Giulia' = 'Friuli-Venezia Giulia', "Valle d'Aosta/Vallée d'Aoste" = "Valle d'Aosta" """
@@ -362,6 +384,9 @@ def main():
     start_api_server()
     cities_by_prov, zones_by_city = load_lookups()
 
+    def province_della_regione(regione):
+        return sorted(p for p in cities_by_prov if stessa_regione(REGIONE_DI.get(p), regione))
+
     done_nodes = set(l.strip() for l in open(STATE_FILE, encoding="utf-8")) if os.path.exists(STATE_FILE) else set()
     f_state = open(STATE_FILE, "a", encoding="utf-8")
 
@@ -406,8 +431,17 @@ def main():
         tp = d1.get("total_pages") or 1
         if tp >= 80:
             sub = 0
-            if level == "region" and d1.get("zones"):
-                sub = sum(scrape_node(z["name"], (z.get("key") or z["name"]), contr, cat, "province", speciale) for z in d1["zones"])
+            if level == "region" and province_della_regione(label):
+                # le province dal nostro elenco, ognuna con la sua chiave (le "zone" del sito per una regione
+                # sono senza chiave e mescolano province e aree come "Penisola Sorrentina" o "Parco Nazionale")
+                for pn in province_della_regione(label):
+                    if interrupted:
+                        break
+                    pk = chiave_provincia(pn, loc_key)
+                    if pk:
+                        sub += scrape_node(pn, pk, contr, cat, "province", speciale)
+                    else:   # provincia non trovata: si va direttamente sui suoi comuni
+                        sub += sum(scrape_node(cn, ck, contr, cat, "city", speciale) for cn, ck in cities_by_prov[pn])
             elif level == "province" and label in cities_by_prov:
                 sub = sum(scrape_node(cn, ck, contr, cat, "city", speciale) for cn, ck in cities_by_prov[label])
             elif level == "city" and loc_key in zones_by_city:
