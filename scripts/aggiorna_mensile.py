@@ -2,7 +2,7 @@ import os, sys, time, json, csv, gzip, shutil, socket, subprocess, threading, ht
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(BASE_DIR, "data")
+DATA_DIR = os.path.join(BASE_DIR, "immobiliare")
 ENGINE_DIR = os.path.join(BASE_DIR, "scraper_engine")
 COMUNI_FILE = os.path.join(DATA_DIR, "tutti_i_comuni_immobiliare.txt")
 ZONE_FILE = os.path.join(DATA_DIR, "tutte_le_zone_immobiliare.txt")
