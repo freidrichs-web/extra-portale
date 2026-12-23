@@ -69,7 +69,8 @@ HEADER = [
     "Superficie_m2", "Locali", "Camere", "Bagni", "Piano", "Condizioni", "Regione",
     "Provincia", "Comune", "Macrozona", "Microzona", "Via", "Civico", "Latitudine",
     "Longitudine", "Telefoni", "Link", "Foto", "Stato", "Primo_Avvistamento", "Ultimo_Avvistamento",
-    "Proprieta", "A_reddito", "Lusso", "Inserzionista", "Nome_inserzionista"
+    "Proprieta", "A_reddito", "Lusso", "Inserzionista", "Nome_inserzionista",
+    "Riscaldamento", "Dotazioni", "Anno_costruzione", "Anno_ristrutturazione"
 ]
 COL = {h: i for i, h in enumerate(HEADER)}
 
@@ -355,6 +356,24 @@ def proprieta_da_testo(it):
                 return nome
     return ""
 
+# anno scritto vicino alla parola giusta, nella stessa frase; "anni '70" e "1970s" non sono un anno preciso
+_ANNO = r"([12]\d{3})(?!\d|s\b|\s*(?:€|euro|m2|mq|m²|sqm))"
+_RX_COSTR = re.compile(r"\b(?:costruit\w+|edificat\w+|anno\s+(?:di\s+)?costruzione|risalent\w+|built|constructed|year\s+of\s+construction|"
+                       r"construction\s+year|dating\s+back)\b([^.;\n\d]{0,30})" + _ANNO, re.I)
+_RX_RISTR = re.compile(r"\b(?:ristrutturat\w+|ristrutturazione|rinnovat\w+|renovat\w+|refurbish\w+|restructured)\b([^.;\n\d]{0,35})" + _ANNO, re.I)
+_ALTRO = re.compile(r"ristruttur|rinnov|renovat|refurbish|restructur|costru|built|construct", re.I)
+
+def anni_da_testo(it):
+    """(anno di costruzione, anno di ristrutturazione) se scritti nel titolo o nella descrizione, altrimenti vuoti."""
+    t = " ".join(str(it.get(k) or "") for k in ("title", "caption", "description"))
+    def cerca(rx, minimo, massimo):
+        for m in rx.finditer(t):
+            if not _ALTRO.search(m.group(1)) and minimo <= int(m.group(2)) <= massimo:
+                return m.group(2)
+        return ""
+    oggi = date.today().year
+    return cerca(_RX_COSTR, 1000, oggi + 4), cerca(_RX_RISTR, 1950, oggi + 1)
+
 def ha_privati(res):
     return any(inserzionista(x)[0] == "Privato" for x in res or [])
 
@@ -439,6 +458,9 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
                 vecchio[COL["A_reddito"]] if vecchio else "",
                 "Sì" if it.get("is_luxury") else "",
                 *inserzionista(it),
+                it.get("heating") or "", ", ".join(it.get("features") or []),
+                *(nuovo or (vecchio[COL[c]] if vecchio and not it.get("description") else "")
+                  for nuovo, c in zip(anni_da_testo(it), ("Anno_costruzione", "Anno_ristrutturazione"))),
             ]
             traduci_riga(local_db[aid], COL)   # tipologia, categoria, piano, titolo in italiano
             if tag:

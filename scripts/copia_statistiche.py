@@ -8,6 +8,7 @@ from datetime import date
 base = sys.argv[1] if len(sys.argv) > 1 else "immobiliare"
 CAMPI = ["ID", "Contratto", "Categoria", "Tipologia", "Prezzo_EUR", "Superficie_m2", "Locali", "Camere", "Bagni", "Piano",
          "Condizioni", "Regione", "Provincia", "Comune", "Macrozona", "Microzona", "Lat", "Lon", "Inserzionista",
+         "Riscaldamento", "Dotazioni", "Anno_costruzione", "Anno_ristrutturazione",
          "Primo_Avvistamento", "Ultimo_Avvistamento"]
 dest = os.path.join(base, "Statistiche", date.today().strftime("%Y-%m"))
 os.makedirs(dest, exist_ok=True)
