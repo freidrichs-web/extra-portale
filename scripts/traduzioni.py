@@ -48,6 +48,8 @@ TIPOLOGIA = {
     "Inn": "Locanda",
     "Building": "Palazzo - Edificio",
     "Project": "Progetto",
+    "New build": "Nuova costruzione",
+    "New development": "Nuova costruzione",
     "Building land": "Terreno edificabile",
     "Agricultural land": "Terreno agricolo",
     "Non-buildable land": "Terreno non edificabile",

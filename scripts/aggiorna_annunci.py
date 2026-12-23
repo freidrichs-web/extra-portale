@@ -22,7 +22,7 @@ ZONE_FILE = os.path.join(DATA_DIR, "tutte_le_zone_immobiliare.txt")
 ANNUNCI_DIR = os.path.join(DATA_DIR, "Annunci")
 
 CONTRATTI = ("sale", "rent", "auction")
-CATEGORIE = ("residential", "land", "garages", "shops", "offices", "warehouses", "buildings", "storage")
+CATEGORIE = ("residential", "new_builds", "land", "garages", "shops", "offices", "warehouses", "buildings", "storage")
 OGGI = date.today().isoformat()
 START_TIME = time.time()
 MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60
@@ -66,7 +66,7 @@ HEADER = [
     "Superficie_m2", "Locali", "Camere", "Bagni", "Piano", "Condizioni", "Regione",
     "Provincia", "Comune", "Macrozona", "Microzona", "Via", "Civico", "Latitudine",
     "Longitudine", "Telefoni", "Link", "Foto", "Stato", "Primo_Avvistamento", "Ultimo_Avvistamento",
-    "Proprieta", "A_reddito", "Lusso"
+    "Proprieta", "A_reddito", "Lusso", "Inserzionista", "Nome_inserzionista"
 ]
 COL = {h: i for i, h in enumerate(HEADER)}
 
@@ -250,9 +250,10 @@ def api_get(path):
             if resp.status == 200 and isinstance(data, dict):
                 return data, False
             print(f"DEBUG HTTP {resp.status} su {path}: {str(data)[:200]}", flush=True)
-            if resp.status == 404:
-                # luogo che il sito non conosce: si salta (non è un errore di rete né un blocco)
-                return {"results": [], "luogo_sconosciuto": True}, False
+            if resp.status in (400, 404):
+                # luogo che il sito non conosce o combinazione che non accetta (es. affitto + new_builds):
+                # si salta come una ricerca vuota (non è un errore di rete né un blocco)
+                return {"results": [], "richiesta_non_valida": True}, False
             if _rifiuto(resp.status, data):
                 return None, True
             # errore di rete del motore (proxy spento, timeout): si cambia proxy e si riprova
@@ -329,6 +330,17 @@ def stessa_regione(nome_api, nome_job):
 
 scartati_altre_regioni = 0
 
+def inserzionista(it):
+    """Privato / Costruttore / Agenzia dal campo agency dei risultati (vuoto = privato).
+    Il filtro private_only del sito (noAgenzie) esclude le agenzie ma non le imprese edili."""
+    ag = it.get("agency") or {}
+    if not ag or not (ag.get("name") or ag.get("id") or ag.get("link")):
+        return "Costruttore" if it.get("is_project") else "Privato", ""
+    testo = " ".join(str(ag.get(k) or "") for k in ("type", "label", "link")).lower()
+    if any(w in testo for w in ("imprese-edili", "impresa", "costrutt", "builder", "construction", "edil")) or it.get("is_project"):
+        return "Costruttore", ag.get("name") or ""
+    return "Agenzia", ag.get("name") or ""
+
 def save_results_grouped(results, run_ids, f_run, tag=None):
     global scartati_altre_regioni
     grouped = {}
@@ -400,6 +412,7 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
                 it.get("photo"), "Attivo", primo, OGGI,
                 # le colonne delle ricerche speciali restano quelle già trovate
                 *(vecchio[COL[c]] if vecchio else "" for c in ("Proprieta", "A_reddito", "Lusso")),
+                *inserzionista(it),
             ]
             traduci_riga(local_db[aid], COL)   # tipologia, categoria, piano, titolo in italiano
             if tag:
