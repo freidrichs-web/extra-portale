@@ -91,9 +91,10 @@ jobs:
           AREA="${AREA_TEST:-$REGIONE}"
           SUF=$(python3 -c 'import re,sys; s=sys.argv[1].strip() or "Altro"; print(re.sub(r"[\\/*?:\"<>|]","_",s) or "Altro")' "$AREA")
           if [ -z "$AREA_TEST" ]; then
-            if [ -n "$REGIONE" ] && [ -d "./immobiliare/$REGIONE" ]; then
-              rm -rf "private_repo/immobiliare/$REGIONE"
-              cp -r "./immobiliare/$REGIONE" "private_repo/immobiliare/"
+            if [ -n "$REGIONE" ] && [ -d "./immobiliare/Annunci/$REGIONE" ]; then
+              mkdir -p private_repo/immobiliare/Annunci
+              rm -rf "private_repo/immobiliare/Annunci/$REGIONE"
+              cp -r "./immobiliare/Annunci/$REGIONE" "private_repo/immobiliare/Annunci/"
             fi
           else
             # test: gira un solo job, quindi si può riportare tutta la cartella
@@ -119,10 +120,10 @@ jobs:
           # sicurezza: un job regionale può cancellare solo file della sua regione o i suoi file di stato
           if [ -z "$AREA_TEST" ]; then
             fuori=$(git diff --cached --name-only --diff-filter=D -z | tr '\0' '\n' \
-              | grep -v -F "immobiliare/$REGIONE/" | grep -v '^immobiliare/\.stato_' | grep -v '^immobiliare/\.id_giro_' | wc -l)
+              | grep -v -F "immobiliare/Annunci/$REGIONE/" | grep -v '^immobiliare/\.stato_' | grep -v '^immobiliare/\.id_giro_' | wc -l)
             if [ "$fuori" -gt 0 ]; then
               echo "::error::$fuori file di altre regioni sarebbero cancellati: non salvo niente"
-              git diff --cached --name-only --diff-filter=D | grep -v -F "immobiliare/$REGIONE/" | head -20
+              git diff --cached --name-only --diff-filter=D | grep -v -F "immobiliare/Annunci/$REGIONE/" | head -20
               exit 1
             fi
           fi

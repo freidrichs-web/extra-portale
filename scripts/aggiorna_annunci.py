@@ -14,6 +14,8 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "immobiliare")
 COMUNI_FILE = os.path.join(DATA_DIR, "tutti_i_comuni_immobiliare.txt")
 ZONE_FILE = os.path.join(DATA_DIR, "tutte_le_zone_immobiliare.txt")
+# annunci: immobiliare/Annunci/<regione>/<provincia>/<comune>.csv (i file di stato restano in immobiliare/)
+ANNUNCI_DIR = os.path.join(DATA_DIR, "Annunci")
 
 CONTRATTI = ("sale", "rent", "auction")
 CATEGORIE = ("residential", "land", "garages", "shops", "offices", "warehouses", "buildings")
@@ -150,7 +152,7 @@ def save_results_grouped(results, run_ids, f_run):
             f_run.flush()
         loc = it.get("location") or {}
         path = os.path.join(
-            DATA_DIR,
+            ANNUNCI_DIR,
             REGION_FOLDER or safe_name(loc.get("region")),
             safe_name(loc.get("province")),
             safe_name(loc.get("city")) + ".csv",
@@ -309,7 +311,7 @@ def main():
 
         if not interrupted and (not TARGET_AREA or match_reg):
             rimossi = 0
-            scan_dir = os.path.join(DATA_DIR, safe_name(REGIONI[0][0])) if match_reg else DATA_DIR
+            scan_dir = os.path.join(ANNUNCI_DIR, safe_name(REGIONI[0][0])) if match_reg else ANNUNCI_DIR
             attivi_prima = 0
             for root, _, files in os.walk(scan_dir):
                 for fn in files:
