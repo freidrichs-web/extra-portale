@@ -22,19 +22,20 @@ jobs:
           python-version: '3.11'
 
       - name: Clona e installa motore scraper
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          git clone https://github.com scraper_engine
+          gh repo clone omkarcloud/immobiliare-it-scraper scraper_engine
           pip install -r scraper_engine/requirements.txt
 
       - name: Esegui aggiornamento mensile
         env:
           IMMOBILIARE_IT_PROXY: ${{ secrets.IMMOBILIARE_IT_PROXY }}
-        run: |
-          python scripts/aggiorna_mensile.py
+        run: python scripts/aggiorna_mensile.py
 
       - name: Commit e Push dei CSV aggiornati
         run: |
-          git config --local user.email "github-actions[bot]@https://github.com"
+          git config --local user.email "41898282+github-actions[bot]@https://github.com"
           git config --local user.name "github-actions[bot]"
           git add data/
           git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento prezzi mensile $(date +'%Y-%m')" && git push)
