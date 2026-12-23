@@ -1,20 +1,24 @@
-name: Aggiornamento Mensile Prezzi Immobiliari
+name: Aggiornamento Dati su Repo Privata
 
 on:
   schedule:
     - cron: '0 4 5 * *' # Ogni 5 del mese alle 04:00 UTC
-  workflow_dispatch:    # Permette l'avvio manuale dalla scheda Actions
-
-permissions:
-  contents: write
+  workflow_dispatch:    # Avvio manuale dalla scheda Actions
 
 jobs:
   update-prices:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository dati
+      - name: Checkout repository pubblica
         uses: actions/checkout@v4
+
+      - name: Checkout repository privata
+        uses: actions/checkout@v4
+        with:
+          repository: freidrichs-web/immobiliare-dati-privati
+          token: ${{ secrets.DATA_REPO_TOKEN }}
+          path: private_repo
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -28,14 +32,19 @@ jobs:
           gh repo clone omkarcloud/immobiliare-it-scraper scraper_engine
           pip install -r scraper_engine/requirements.txt
 
-      - name: Esegui aggiornamento mensile
+      - name: Esegui aggiornamento dati
         env:
           IMMOBILIARE_IT_PROXY: ${{ secrets.IMMOBILIARE_IT_PROXY }}
-        run: python scripts/aggiorna_mensile.py
+        run: |
+          cp -r private_repo/immobiliare ./immobiliare
+          python scripts/aggiorna_mensile.py
+          rm -rf private_repo/immobiliare
+          mv ./immobiliare private_repo/immobiliare
 
-      - name: Commit e Push dei CSV aggiornati
+      - name: Salva e carica nella repository privata
+        working-directory: private_repo
         run: |
           git config --local user.email "41898282+github-actions[bot]@https://github.com"
           git config --local user.name "github-actions[bot]"
-          git add data/
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento prezzi mensile $(date +'%Y-%m')" && git push)
+          git add immobiliare/
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento dati $(date +'%Y-%m')" && git push)
