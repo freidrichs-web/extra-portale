@@ -16,7 +16,7 @@ jobs:
       - name: Checkout repository privata
         uses: actions/checkout@v4
         with:
-          repository: freidrichs-web/immobiliare-dati-privati
+          repository: freidrichs-web/dati-comp-portale
           token: ${{ secrets.DATA_REPO_TOKEN }}
           path: private_repo
 
