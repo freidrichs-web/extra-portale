@@ -217,7 +217,8 @@ def main():
         if node_id in done_nodes:
             return 0
 
-        q1 = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}&private_only=true&exclude_auctions=true&page=1"
+        extra = "" if contr == "auction" else "&private_only=true&exclude_auctions=true"
+        q1 = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}{extra}&page=1"
         d1, blk = api_get(q1)
         if blk:
             print("PAUSA ANTI-BOT: salvataggio progressi parziali e chiusura pulita.", flush=True)
@@ -253,7 +254,7 @@ def main():
             if time.time() - START_TIME > MAX_RUNTIME_SEC:
                 interrupted = True
                 return n_new
-            qp = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}&private_only=true&exclude_auctions=true&page={pg}"
+                        qp = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}{extra}&page={pg}"
             dp, blk = api_get(qp)
             if blk:
                 print("PAUSA ANTI-BOT: salvataggio progressi parziali e chiusura pulita.", flush=True)
