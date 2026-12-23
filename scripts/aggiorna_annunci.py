@@ -33,6 +33,23 @@ REGIONI = [
     ("Valle d'Aosta", "region:vda"), ("Veneto", "region:ven")
 ]
 
+TARGET_AREA = os.environ.get("TARGET_AREA", "").strip()
+if TARGET_AREA:
+    match_reg = [r for r in REGIONI if r[0].lower() == TARGET_AREA.lower() or r[1].lower() == TARGET_AREA.lower()]
+    if match_reg:
+        REGIONI = match_reg
+    else:
+        city_key = None
+        if os.path.exists(COMUNI_FILE):
+            with open(COMUNI_FILE, encoding="utf-8") as f:
+                for line in f:
+                    p = [x.strip() for x in line.split("|")]
+                    if len(p) == 4 and p[1].lower() == TARGET_AREA.lower():
+                        city_key = p[3]
+                        break
+        REGIONI = [(TARGET_AREA, city_key or TARGET_AREA)]
+
+
 HEADER = [
     "ID", "Contratto", "Categoria", "Tipologia", "Titolo", "Prezzo_EUR", "Storico_Prezzi",
     "Superficie_m2", "Locali", "Camere", "Bagni", "Piano", "Condizioni", "Regione",
