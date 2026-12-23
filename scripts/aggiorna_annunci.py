@@ -84,29 +84,119 @@ RICERCHE_SPECIALI = [
 conn = None
 req_count = 0
 
-def start_api_server():
-    server_script = os.path.join(BASE_DIR, "scraper_engine", "run.py")
-    if not os.path.exists(server_script):
-        print("ERRORE: scraper_engine/run.py non trovato, nessun aggiornamento.", flush=True)
-        sys.exit(1)
-    proc = subprocess.Popen(
-        [sys.executable, server_script],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    for _ in range(30):
+# ---- motore e proxy -------------------------------------------------------------------
+# Come in notizie-portale (proxy_it.py): proxy pubblici italiani, prima quello che ha già funzionato.
+# Si passa a un altro proxy solo se quello in uso non arriva al sito (errore di rete); un rifiuto del
+# sito (anti-bot, 403, 429) non si aggira cambiando proxy: il giro si ferma e riprende la notte dopo.
+# Con il secret IMMOBILIARE_IT_PROXY impostato si usa solo quello.
+import proxy_it
+
+SERVER_SCRIPT = os.path.join(BASE_DIR, "scraper_engine", "run.py")
+PROXY_FISSO = (os.environ.get("IMMOBILIARE_IT_PROXY") or "").strip() or None
+MAX_PROXY_ALL_AVVIO = 20      # proxy da provare prima di passare alla lettura diretta
+MAX_CAMBI_PROXY = 10          # cambi di proxy durante il giro, se quello in uso si spegne
+server_proc = None
+proxy_in_uso = None
+cambi_proxy = 0
+
+
+def _chiedi(path, timeout=60):
+    c = http.client.HTTPConnection("127.0.0.1", 8000, timeout=timeout)
+    c.request("GET", path)
+    r = c.getresponse()
+    raw = r.read()
+    try:
+        return r.status, json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return r.status, {"error": raw[:200].decode("utf-8", "replace")}
+
+
+def _ferma_motore():
+    global server_proc, conn
+    conn = None
+    if server_proc:
+        server_proc.terminate()
         try:
-            c = http.client.HTTPConnection("127.0.0.1", 8000, timeout=2)
-            c.request("GET", "/locations/autocomplete?query=Roma&limit=1")
-            if c.getresponse().status == 200:
-                print("Server API pronto!", flush=True)
-                return proc
+            server_proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            server_proc.kill()
+        server_proc = None
+
+
+def _avvia_motore(proxy):
+    """Avvia il motore con il proxy dato (None = connessione diretta) e aspetta che risponda."""
+    global server_proc, proxy_in_uso
+    _ferma_motore()
+    env = dict(os.environ)
+    if proxy:
+        env["IMMOBILIARE_IT_PROXY"] = proxy
+    else:
+        env.pop("IMMOBILIARE_IT_PROXY", None)
+    server_proc = subprocess.Popen([sys.executable, SERVER_SCRIPT], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proxy_in_uso = proxy
+    for _ in range(40):
+        try:
+            if _chiedi("/health", timeout=3)[0] == 200:
+                return True
         except Exception:
             time.sleep(1)
-    # senza server ogni richiesta fallisce: meglio fermarsi che segnare tutto come vuoto
-    proc.terminate()
+    _ferma_motore()
     print("ERRORE: il server API dello scraper non è partito, nessun aggiornamento.", flush=True)
     sys.exit(1)
+
+
+def _rifiuto(status, data):
+    """True se è il sito a rifiutare (anti-bot, 403, 429, motore in pausa), non il proxy a non arrivarci."""
+    msg = str(data).lower()
+    return status == 503 or "blocked" in msg or "anti-bot" in msg or " 403" in msg or " 429" in msg
+
+
+def _scegli_proxy(max_proxy):
+    """Avvia il motore con il primo proxy che porta a immobiliare.it. Restituisce False se il sito rifiuta."""
+    for p in proxy_it.candidati(max_proxy):
+        _avvia_motore(p)
+        try:
+            st, d = _chiedi("/locations/autocomplete?query=Roma&limit=1", timeout=60)
+        except Exception as e:
+            st, d = 0, {"error": f"request failed: {e}"}
+        if st == 200:
+            proxy_it._stato["buono"] = p
+            print(f"Uso il proxy {p}", flush=True)
+            return True
+        if _rifiuto(st, d):
+            print(f"immobiliare.it rifiuta anche tramite proxy ({str(d)[:120]}): non provo altri proxy.", flush=True)
+            proxy_it.scarta(p)
+            return False
+        proxy_it.scarta(p)      # proxy spento o lento
+    return None                 # nessun proxy arriva al sito
+
+
+def start_api_server():
+    if not os.path.exists(SERVER_SCRIPT):
+        print("ERRORE: scraper_engine/run.py non trovato, nessun aggiornamento.", flush=True)
+        sys.exit(1)
+    if PROXY_FISSO:
+        _avvia_motore(PROXY_FISSO)
+        print("Server API pronto (proxy dal secret IMMOBILIARE_IT_PROXY)!", flush=True)
+        return
+    esito = _scegli_proxy(MAX_PROXY_ALL_AVVIO)
+    if not esito:
+        print("Nessun proxy utilizzabile: lettura diretta.", flush=True)
+        _avvia_motore(None)
+    print("Server API pronto!", flush=True)
+
+
+def _cambia_proxy():
+    """Il proxy in uso non arriva più al sito: si passa al successivo (solo con i proxy pubblici)."""
+    global cambi_proxy
+    if PROXY_FISSO or not proxy_in_uso or cambi_proxy >= MAX_CAMBI_PROXY:
+        return False
+    cambi_proxy += 1
+    proxy_it.scarta(proxy_in_uso)
+    print(f"Il proxy {proxy_in_uso} non risponde più: ne cerco un altro ({cambi_proxy}/{MAX_CAMBI_PROXY}).", flush=True)
+    return bool(_scegli_proxy(MAX_PROXY_ALL_AVVIO))
+
 
 def api_get(path):
     global conn, req_count
@@ -116,10 +206,10 @@ def api_get(path):
         time.sleep(35)
     else:
         time.sleep(random.uniform(5.0, 9.0))
-    for _ in range(2):
+    for tentativo in range(3):
         try:
             if conn is None:
-                conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=15)
+                conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=90)
             conn.request("GET", path)
             resp = conn.getresponse()
             raw = resp.read()
@@ -127,11 +217,16 @@ def api_get(path):
             if resp.status == 200 and isinstance(data, dict):
                 return data, False
             print(f"DEBUG HTTP {resp.status} su {path}: {str(data)[:200]}", flush=True)
-            if "blocked" in str(data).lower() or resp.status in (403, 502):
+            if _rifiuto(resp.status, data):
                 return None, True
+            # errore di rete del motore (proxy spento, timeout): si cambia proxy e si riprova
+            if resp.status == 502 and _cambia_proxy():
+                continue
         except Exception as e:
             print(f"DEBUG ERRORE su {path}: {e}", flush=True)
             conn = None
+            if tentativo and _cambia_proxy():
+                continue
     return None, False
 
 def load_lookups():
@@ -251,7 +346,7 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
     return nuovi
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
-    server_proc = start_api_server()
+    start_api_server()
     cities_by_prov, zones_by_city = load_lookups()
 
     done_nodes = set(l.strip() for l in open(STATE_FILE, encoding="utf-8")) if os.path.exists(STATE_FILE) else set()
@@ -411,8 +506,7 @@ def main():
         else:
             print("Sessione completata per l'area richiesta.", flush=True)
     finally:
-        if server_proc:
-            server_proc.terminate()
+        _ferma_motore()
 
 if __name__ == "__main__":
     main()

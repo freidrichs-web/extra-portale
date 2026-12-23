@@ -63,7 +63,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh repo clone omkarcloud/immobiliare-it-scraper scraper_engine
-          pip install -r scraper_engine/requirements.txt
+          pip install -r scraper_engine/requirements.txt requests
 
       - name: Esegui aggiornamento regione
         id: scrape
