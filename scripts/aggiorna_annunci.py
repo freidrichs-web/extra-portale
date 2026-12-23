@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.parse
 from datetime import date
 
@@ -139,6 +140,22 @@ def load_lookups():
 # Con una regione della lista i file vanno sempre nella sua cartella: il workflow salva solo
 # immobiliare/<regione>/ e il controllo dei rimossi guarda solo lì.
 REGION_FOLDER = safe_name(REGIONI[0][0]) if match_reg else None
+
+def _fold(t):
+    t = unicodedata.normalize("NFKD", str(t or ""))
+    t = "".join(c for c in t if not unicodedata.combining(c)).casefold()
+    return " ".join(re.sub(r"[^0-9a-z]+", " ", t).split())
+
+def chiave_regione(nome):
+    """Il nome di una regione -> la sua chiave region:<id>, chiesta all'autocomplete del motore.
+    Cercando per nome il motore preferisce un comune omonimo alla regione ("Molise" e' anche un
+    comune in provincia di Campobasso): con il nome il giro guardava solo quel comune e segnava
+    come rimossi gli annunci del resto della regione."""
+    d, _ = api_get(f"/locations/autocomplete?query={urllib.parse.quote(nome)}&limit=20")
+    for r in (d or {}).get("results") or []:
+        if r.get("type") == "region" and r.get("id") and _fold(nome) in {_fold(r.get("name")), _fold((r.get("slug") or "").replace("_", " "))}:
+            return f"region:{r['id']}"
+    return None
 
 def save_results_grouped(results, run_ids, f_run):
     grouped = {}
@@ -293,6 +310,16 @@ def main():
         return n_new
 
     try:
+        if match_reg:
+            regioni_chiave = []
+            for rname, rkey in REGIONI:
+                k = rkey if rkey.startswith("region:") else chiave_regione(rname)
+                if not k:
+                    # senza chiave non si sa cosa si sta cercando: meglio non toccare niente
+                    print(f"ERRORE: chiave della regione {rname} non trovata, nessun aggiornamento.", flush=True)
+                    sys.exit(1)
+                regioni_chiave.append((rname, k))
+            REGIONI[:] = regioni_chiave
         print(f"Avvio aggiornamento annunci privati su {REGIONI} (già visti nel ciclo: {len(run_ids)})...", flush=True)
         for rname, rkey in REGIONI:
             for co in CONTRATTI:
