@@ -624,10 +624,11 @@ def main():
                     print(f"{rname} ({rkey}) [{co}/{ca}]: +{n} nuovi annunci", flush=True)
                 if interrupted:
                     break
-            # vendite: tipo di proprietà, a reddito, lusso (i terreni non hanno questi casi)
+            # vendite: tipo di proprietà e a reddito in tutte le categorie (terreni compresi: usufrutto,
+            # quote e diritto di superficie sono frequenti proprio lì), lusso solo per le case
             for filtro, colonna, valore in RICERCHE_SPECIALI:
                 for ca in CATEGORIE:
-                    if interrupted or ca == "land" or (filtro == "luxury=true" and ca != "residential"):
+                    if interrupted or (filtro == "luxury=true" and ca != "residential"):
                         continue
                     n = scrape_node(rname, rkey, "sale", ca, "region", (filtro, colonna, valore))
                     print(f"{rname} ({rkey}) [sale/{ca} {filtro}]: +{n} nuovi annunci", flush=True)
