@@ -58,10 +58,8 @@ HEADER = [
 
 conn = None
 
-
 def safe_name(s):
     return re.sub(r'[\\/*?:"<>|]', "_", (s or "Altro").strip()) or "Altro"
-
 
 def start_api_server():
     server_script = os.path.join(BASE_DIR, "scraper_engine", "run.py")
@@ -103,7 +101,6 @@ def api_get(path):
             conn = None
     return None, False
 
-
 def load_lookups():
     cities_by_prov = {}
     if os.path.exists(COMUNI_FILE):
@@ -123,7 +120,6 @@ def load_lookups():
 
     return cities_by_prov, zones_by_city
 
-
 def save_results_grouped(results, run_ids, f_run):
     grouped = {}
     for it in results:
@@ -142,7 +138,6 @@ def save_results_grouped(results, run_ids, f_run):
             safe_name(loc.get("city")) + ".csv",
         )
         grouped.setdefault(path, []).append(it)
-
 
     nuovi = 0
     for path, items in grouped.items():
@@ -231,7 +226,7 @@ def main():
             done_nodes.add(node_id)
             return 0
 
-            tp = d1.get("total_pages") or 1
+        tp = d1.get("total_pages") or 1
         if tp >= 80:
             sub = 0
             if level == "region" and d1.get("zones"):
@@ -315,7 +310,6 @@ def main():
     finally:
         if server_proc:
             server_proc.terminate()
-
 
 if __name__ == "__main__":
     main()
