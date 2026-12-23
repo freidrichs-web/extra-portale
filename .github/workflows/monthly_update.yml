@@ -38,9 +38,16 @@ jobs:
         run: |
           cp -r private_repo/immobiliare ./immobiliare
           python scripts/aggiorna_mensile.py
-          for f in tutti_i_comuni_immobiliare.txt tutte_le_zone_immobiliare.txt storico_prezzi_italia.csv.gz storico_prezzi_zone_italia.csv.gz; do
+          # si riportano solo elenchi e prezzi (immobiliare/Prezzi/<Regione>/<Provincia>/<Comune>.csv),
+          # mai la cartella Annunci, che aggiorna il giro notturno
+          for f in tutti_i_comuni_immobiliare.txt tutte_le_zone_immobiliare.txt; do
             [ -f "./immobiliare/$f" ] && cp -f "./immobiliare/$f" "private_repo/immobiliare/$f"
           done
+          if [ -d ./immobiliare/Prezzi ]; then
+            rm -rf private_repo/immobiliare/Prezzi
+            cp -r ./immobiliare/Prezzi private_repo/immobiliare/Prezzi
+            rm -f private_repo/immobiliare/storico_prezzi_italia.csv.gz private_repo/immobiliare/storico_prezzi_zone_italia.csv.gz
+          fi
           true
 
       - name: Salva e carica nella repository privata
