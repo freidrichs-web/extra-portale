@@ -80,9 +80,15 @@ def start_api_server():
         except Exception:
             time.sleep(1)
     return proc
+req_count = 0
 def api_get(path):
-    global conn
-    time.sleep(random.uniform(1.8, 3.5))
+    global conn, req_count
+    req_count += 1
+    if req_count % 40 == 0:
+        print("Pausa naturale di 35 secondi ogni 40 pagine...", flush=True)
+        time.sleep(35)
+    else:
+        time.sleep(random.uniform(5.0, 9.0))
     for _ in range(2):
         try:
             if conn is None:
