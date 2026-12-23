@@ -135,14 +135,14 @@ def save_results_grouped(results, run_ids, f_run):
             f_run.write(aid + "\n")
             f_run.flush()
         loc = it.get("location") or {}
-                city_dir = safe_name(loc.get("city"))
-                path = os.path.join(
+        path = os.path.join(
             DATA_DIR,
             safe_name(loc.get("region")),
             safe_name(loc.get("province")),
             safe_name(loc.get("city")) + ".csv",
         )
         grouped.setdefault(path, []).append(it)
+
 
     nuovi = 0
     for path, items in grouped.items():
