@@ -2,8 +2,14 @@ name: Aggiornamento Notturno Annunci Privati
 
 on:
   schedule:
-    - cron: '0 1 * * *' # Ogni notte alle 01:00 UTC (02:00 ora italiana)
-  workflow_dispatch:    # Avvio manuale dalla scheda Actions
+    - cron: '0 1 * * *' # Ogni notte alle 01:00 UTC
+  workflow_dispatch:
+    inputs:
+      target_area:
+        description: 'Area specifica per test (es. Sardegna, Cagliari, city:2715) - Lascia vuoto per tutta Italia'
+        required: false
+        default: ''
+        type: string
 
 jobs:
   update-private-listings:
@@ -35,6 +41,7 @@ jobs:
       - name: Esegui aggiornamento annunci privati
         env:
           IMMOBILIARE_IT_PROXY: ${{ secrets.IMMOBILIARE_IT_PROXY }}
+          TARGET_AREA: ${{ github.event.inputs.target_area }}
         run: |
           cp -r private_repo/immobiliare ./immobiliare
           python scripts/aggiorna_annunci.py
