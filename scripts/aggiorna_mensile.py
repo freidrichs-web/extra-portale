@@ -90,8 +90,16 @@ def compress_csv(csv_path):
 def safe_name(s):
     return re.sub(r'[\\/*?:"<>|]', "_", (s or "Altro").strip()) or "Altro"
 
+SENZA_REGIONE = set()
+
 def file_prezzi(prov, comune):
-    reg = REGIONE_DI.get(prov.strip(), "Altro")
+    reg = REGIONE_DI.get(prov.strip())
+    if reg is None:
+        reg = "Altro"
+        if prov not in SENZA_REGIONE:
+            SENZA_REGIONE.add(prov)
+            # provincia nuova: va aggiunta a REGIONE_DI, intanto i dati finiscono in Prezzi/Altro
+            print(f"::warning::Provincia '{prov}' senza regione in REGIONE_DI: salvata in Prezzi/Altro", flush=True)
     return os.path.join(PREZZI_DIR, safe_name(reg), safe_name(prov), safe_name(comune) + ".csv")
 
 def scrivi_prezzi(righe):
