@@ -231,7 +231,7 @@ def main():
             done_nodes.add(node_id)
             return 0
 
-        tp = d1.get("total_pages") or 1
+            tp = d1.get("total_pages") or 1
         if tp >= 80:
             sub = 0
             if level == "region" and d1.get("zones"):
@@ -241,7 +241,7 @@ def main():
             elif level == "city" and loc_key in zones_by_city:
                 sub = sum(scrape_node(zn, zk, contr, cat, "zone") for zn, zk in zones_by_city[loc_key])
 
-                        if interrupted:
+            if interrupted:
                 return sub
             if sub > 0:
                 f_state.write(node_id + "\n")
