@@ -177,6 +177,8 @@ def _scegli_proxy(max_proxy):
 
 
 def start_api_server():
+    """Si parte con la connessione diretta. I proxy pubblici sono solo una riserva per quando la diretta
+    non arriva al sito (errore di rete); se il sito rifiuta (anti-bot) ci si ferma: niente proxy per aggirarlo."""
     if not os.path.exists(SERVER_SCRIPT):
         print("ERRORE: scraper_engine/run.py non trovato, nessun aggiornamento.", flush=True)
         sys.exit(1)
@@ -184,29 +186,47 @@ def start_api_server():
         _avvia_motore(PROXY_FISSO)
         print("Server API pronto (proxy dal secret IMMOBILIARE_IT_PROXY)!", flush=True)
         return
+    _avvia_motore(None)
+    try:
+        st, d = _chiedi("/locations/autocomplete?query=Roma&limit=1", timeout=60)
+    except Exception as e:
+        st, d = 0, {"error": f"request failed: {e}"}
+    if st == 200:
+        print("Server API pronto (connessione diretta)!", flush=True)
+        return
+    if _rifiuto(st, d):
+        print(f"immobiliare.it rifiuta le richieste ({str(d)[:120]}): nessun aggiornamento, si riprova al prossimo giro.", flush=True)
+        _ferma_motore()
+        sys.exit(0)
+    print(f"La connessione diretta non arriva al sito ({str(d)[:120]}): provo i proxy pubblici come riserva.", flush=True)
     esito = _scegli_proxy(MAX_PROXY_ALL_AVVIO)
-    if not esito:
-        print("Nessun proxy utilizzabile: lettura diretta.", flush=True)
-        _avvia_motore(None)
-    print("Server API pronto!", flush=True)
+    if esito:
+        print("Server API pronto!", flush=True)
+        return
+    _ferma_motore()
+    print("Nessun proxy arriva al sito" + (" (il sito rifiuta)" if esito is False else "") +
+          ": nessun aggiornamento, si riprova al prossimo giro.", flush=True)
+    sys.exit(0)
 
 
 def _cambia_proxy():
-    """Il proxy in uso non arriva più al sito: si passa al successivo (solo con i proxy pubblici)."""
+    """Errore di rete durante il giro: dalla diretta si passa a un proxy pubblico, da un proxy spento al successivo,
+    finiti i proxy si torna alla diretta. Mai dopo un rifiuto del sito (quello ferma il giro in api_get)."""
     global cambi_proxy
-    if PROXY_FISSO or not proxy_in_uso:
+    if PROXY_FISSO or cambi_proxy >= MAX_CAMBI_PROXY:
         return False
-    if cambi_proxy >= MAX_CAMBI_PROXY:
-        print("Troppi proxy spenti: continuo con la connessione diretta.", flush=True)
-        _avvia_motore(None)
-        return True
     cambi_proxy += 1
-    proxy_it.scarta(proxy_in_uso)
-    print(f"Il proxy {proxy_in_uso} non risponde più: ne cerco un altro ({cambi_proxy}/{MAX_CAMBI_PROXY}).", flush=True)
-    if _scegli_proxy(MAX_PROXY_ALL_AVVIO):
+    if proxy_in_uso:
+        proxy_it.scarta(proxy_in_uso)
+        print(f"Il proxy {proxy_in_uso} non risponde più ({cambi_proxy}/{MAX_CAMBI_PROXY}).", flush=True)
+    else:
+        print(f"Connessione diretta: errore di rete, provo un proxy pubblico ({cambi_proxy}/{MAX_CAMBI_PROXY}).", flush=True)
+    esito = _scegli_proxy(MAX_PROXY_ALL_AVVIO)
+    if esito:
         return True
-    # nessun altro proxy arriva al sito: si continua con la connessione diretta, come prima dei proxy
-    print("Nessun altro proxy utilizzabile: continuo con la connessione diretta.", flush=True)
+    if esito is False:
+        return False                     # il sito rifiuta: ci si ferma
+    print("Nessun proxy utilizzabile: torno alla connessione diretta.", flush=True)
     _avvia_motore(None)
     return True
 
@@ -391,19 +411,95 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
             w.writerows(local_db.values())
 
     return nuovi
+# Modalità del giro:
+#   completo: tutte le pagine (con le suddivisioni), le ricerche speciali e, a fine giro, i rimossi.
+#   rapido:   solo i risultati più recenti (sort=newest) finché non ci sono più novità: annunci nuovi e
+#             cambi di prezzo in pochi minuti; non segna rimossi e non tocca i file di stato del giro completo.
+#   auto:     completo se c'è un giro completo in corso, se la regione non ha ancora dati o se è domenica
+#             (inizio del giro settimanale); altrimenti rapido.
+MODALITA = (os.environ.get("MODALITA") or "auto").strip().lower()
+PAGINE_SENZA_NOVITA = 2      # nel rapido ci si ferma dopo 2 pagine di fila senza novità
+
+def scegli_modalita():
+    if MODALITA in ("completo", "rapido"):
+        return MODALITA
+    in_corso = any(os.path.exists(f) and os.path.getsize(f) > 0 for f in (STATE_FILE, RUN_IDS_FILE))
+    cartella = os.path.join(ANNUNCI_DIR, safe_name(REGIONI[0][0])) if match_reg else ANNUNCI_DIR
+    ha_dati = os.path.isdir(cartella) and any(f.endswith(".csv") for _, _, fs in os.walk(cartella) for f in fs)
+    if in_corso or not ha_dati or date.today().weekday() == 6:
+        return "completo"
+    return "rapido"
+
+def annunci_noti(rname):
+    """ID -> prezzo degli annunci già salvati per la regione (per riconoscere le novità nel giro rapido)."""
+    noti = {}
+    for root, _, files in os.walk(os.path.join(ANNUNCI_DIR, safe_name(rname))):
+        for fn in files:
+            if fn.endswith(".csv"):
+                with open(os.path.join(root, fn), encoding="utf-8-sig") as f:
+                    for r in csv.DictReader(f, delimiter=";"):
+                        noti[r.get("ID", "")] = r.get("Prezzo_EUR") or ""
+    return noti
+
+def giro_rapido(rname, rkey):
+    noti = annunci_noti(rname)
+    nessuno = open(os.devnull, "w")
+    pagine = nuovi = cambi = 0
+    print(f"AGGIORNAMENTO RAPIDO {rname} ({rkey}): {len(noti)} annunci già salvati", flush=True)
+    for co in CONTRATTI:
+        for ca in CATEGORIE:
+            extra = "" if co == "auction" else "&private_only=true&exclude_auctions=true"
+            senza = 0
+            for pg in range(1, 81):
+                if time.time() - START_TIME > MAX_RUNTIME_SEC:
+                    print("Tempo finito.", flush=True)
+                    return
+                d, blk = api_get(f"/properties/search?location={urllib.parse.quote(rkey)}&contract={co}"
+                                 f"&category={ca}{extra}&sort=newest&page={pg}")
+                if blk:
+                    print("PAUSA ANTI-BOT: salvato quello che c'era, si riprova al prossimo giro.", flush=True)
+                    return
+                if d is None:
+                    print(f"ERRORE su {co}/{ca} pagina {pg}: passo alla categoria successiva.", flush=True)
+                    break
+                res = d.get("results") or []
+                if not res:
+                    break
+                pagine += 1
+                novita = 0
+                for it in res:
+                    aid = str(it.get("id", ""))
+                    prezzo = str((it.get("price") or {}).get("amount") or "")
+                    if aid not in noti:
+                        novita += 1; nuovi += 1
+                    elif prezzo and prezzo != noti[aid]:
+                        novita += 1; cambi += 1
+                    noti[aid] = prezzo or noti.get(aid, "")
+                save_results_grouped(res, set(), nessuno)
+                senza = 0 if novita else senza + 1
+                if senza >= PAGINE_SENZA_NOVITA or pg >= (d.get("total_pages") or 1):
+                    break
+            print(f"{rname} [{co}/{ca}] rapido: fino a pagina {pg}", flush=True)
+    print(f"AGGIORNAMENTO RAPIDO TERMINATO: {pagine} pagine, {nuovi} annunci nuovi, {cambi} cambi di prezzo"
+          f" | annunci di altre regioni scartati: {scartati_altre_regioni}", flush=True)
+
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
+    modalita = scegli_modalita()
+    print(f"Modalità: {modalita}", flush=True)
     start_api_server()
     cities_by_prov, zones_by_city = load_lookups()
 
     def province_della_regione(regione):
         return sorted(p for p in cities_by_prov if stessa_regione(REGIONE_DI.get(p), regione))
 
-    done_nodes = set(l.strip() for l in open(STATE_FILE, encoding="utf-8")) if os.path.exists(STATE_FILE) else set()
-    f_state = open(STATE_FILE, "a", encoding="utf-8")
+    completo = modalita == "completo"
+    done_nodes = set(l.strip() for l in open(STATE_FILE, encoding="utf-8")) if completo and os.path.exists(STATE_FILE) else set()
+    # nel rapido i file di stato del giro completo non si aprono (né si creano)
+    f_state = open(STATE_FILE, "a", encoding="utf-8") if completo else open(os.devnull, "w")
 
-    run_ids = set(l.strip() for l in open(RUN_IDS_FILE, encoding="utf-8")) if os.path.exists(RUN_IDS_FILE) else set()
-    f_run = open(RUN_IDS_FILE, "a", encoding="utf-8")
+    run_ids = set(l.strip() for l in open(RUN_IDS_FILE, encoding="utf-8")) if completo and os.path.exists(RUN_IDS_FILE) else set()
+    f_run = open(RUN_IDS_FILE, "a", encoding="utf-8") if completo else open(os.devnull, "w")
 
     interrupted = False
 
@@ -501,6 +597,10 @@ def main():
                     sys.exit(1)
                 regioni_chiave.append((rname, k))
             REGIONI[:] = regioni_chiave
+        if not completo:
+            for rname, rkey in REGIONI:
+                giro_rapido(rname, rkey)
+            return
         print(f"Avvio aggiornamento annunci privati su {REGIONI} (già visti nel ciclo: {len(run_ids)})...", flush=True)
         for rname, rkey in REGIONI:
             for co in CONTRATTI:

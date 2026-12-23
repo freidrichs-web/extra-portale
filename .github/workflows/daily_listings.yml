@@ -10,6 +10,17 @@ on:
         required: false
         default: ''
         type: string
+      modalita:
+        description: 'auto = rapido ogni notte, completo la domenica o se un giro completo è in corso'
+        required: false
+        default: 'auto'
+        type: choice
+        options: [auto, rapido, completo]
+
+# una sola esecuzione alla volta: se un giro completo dura più di una notte, la successiva aspetta
+concurrency:
+  group: annunci-immobiliare
+  cancel-in-progress: false
 
 jobs:
   update-private-listings:
@@ -18,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 10
       matrix:
         regione:
           - Abruzzo
@@ -72,6 +83,7 @@ jobs:
           TARGET_AREA: ${{ github.event.inputs.target_area != '' && github.event.inputs.target_area || matrix.regione }}
           AREA_TEST: ${{ github.event.inputs.target_area }}
           REGIONE: ${{ matrix.regione }}
+          MODALITA: ${{ github.event.inputs.modalita || 'auto' }}
         # I nomi (es. "Valle d'Aosta") passano solo da variabili d'ambiente tra virgolette:
         # scritti direttamente nello script, l'apostrofo spezza i comandi.
         run: |
