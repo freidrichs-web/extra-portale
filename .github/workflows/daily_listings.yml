@@ -1,4 +1,4 @@
-name: Aggiornamento Notturno Annunci Privati
+name: Aggiornamento Notturno Annunci Privati (Parallelo)
 
 on:
   schedule:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       target_area:
-        description: 'Area specifica per test (es. Sardegna, Cagliari, city:2715) - Lascia vuoto per tutta Italia'
+        description: 'Area specifica per test (lascia vuoto per lanciare tutte e 20 le regioni in parallelo)'
         required: false
         default: ''
         type: string
@@ -14,6 +14,31 @@ on:
 jobs:
   update-private-listings:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        regione:
+          - Abruzzo
+          - Basilicata
+          - Calabria
+          - Campania
+          - Emilia-Romagna
+          - Friuli-Venezia Giulia
+          - Lazio
+          - Liguria
+          - Lombardia
+          - Marche
+          - Molise
+          - Piemonte
+          - Puglia
+          - Sardegna
+          - Sicilia
+          - Toscana
+          - Trentino-Alto Adige
+          - Umbria
+          - Valle d'Aosta
+          - Veneto
 
     steps:
       - name: Checkout repository pubblica
@@ -38,20 +63,30 @@ jobs:
           gh repo clone omkarcloud/immobiliare-it-scraper scraper_engine
           pip install -r scraper_engine/requirements.txt
 
-      - name: Esegui aggiornamento annunci privati
+      - name: Esegui aggiornamento regione
         env:
           IMMOBILIARE_IT_PROXY: ${{ secrets.IMMOBILIARE_IT_PROXY }}
-          TARGET_AREA: ${{ github.event.inputs.target_area }}
+          TARGET_AREA: ${{ github.event.inputs.target_area != '' && github.event.inputs.target_area || matrix.regione }}
         run: |
+          if [ -n "${{ github.event.inputs.target_area }}" ] && [ "${{ matrix.regione }}" != "Abruzzo" ]; then
+            echo "Test singolo attivo su ${{ github.event.inputs.target_area }}: salto questo worker."
+            exit 0
+          fi
           cp -r private_repo/immobiliare ./immobiliare
           python scripts/aggiorna_annunci.py
-          rm -rf private_repo/immobiliare
-          mv ./immobiliare private_repo/immobiliare
+          rm -rf private_repo/immobiliare/${{ matrix.regione }}
+          cp -r ./immobiliare/${{ matrix.regione }} private_repo/immobiliare/ 2>/dev/null || true
 
-      - name: Salva e carica nella repository privata
+      - name: Salva e carica nella repository privata (con retry anti-conflitto)
         working-directory: private_repo
         run: |
           git config --local user.email "41898282+github-actions[bot]@https://github.com"
           git config --local user.name "github-actions[bot]"
           git add immobiliare/
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento annunci privati $(date +'%Y-%m-%d')" && git push)
+          if ! git diff --quiet || ! git diff --staged --quiet; then
+            git commit -m "Aggiornamento ${{ matrix.regione }} $(date +'%Y-%m-%d')"
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              git pull --rebase origin main && git push && break
+              sleep $((RANDOM % 10 + 3))
+            done
+          fi
