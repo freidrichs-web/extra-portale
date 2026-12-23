@@ -13,6 +13,8 @@ on:
 
 jobs:
   update-private-listings:
+    # in un test l'area scelta gira sul job Abruzzo (gli altri si chiudono subito): il nome lo dice
+    name: ${{ github.event.inputs.target_area != '' && (matrix.regione == 'Abruzzo' && format('Test {0}', github.event.inputs.target_area) || format('{0} (saltato, test)', matrix.regione)) || matrix.regione }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
