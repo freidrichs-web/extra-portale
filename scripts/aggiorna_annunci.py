@@ -22,13 +22,13 @@ START_TIME = time.time()
 MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60
 
 REGIONI = [
-    ("Abruzzo", "region:abr"), ("Basilicata", "region:bas"), ("Calabria", "region:cal"),
-    ("Campania", "region:cam"), ("Emilia-Romagna", "region:emr"), ("Friuli-Venezia Giulia", "region:fvg"),
-    ("Lazio", "region:laz"), ("Liguria", "region:lig"), ("Lombardia", "region:lom"),
-    ("Marche", "region:mar"), ("Molise", "region:mol"), ("Piemonte", "region:pie"),
-    ("Puglia", "region:pug"), ("Sardegna", "region:sar"), ("Sicilia", "region:sic"),
-    ("Toscana", "region:tos"), ("Trentino-Alto Adige", "region:taa"), ("Umbria", "region:umb"),
-    ("Valle d'Aosta", "region:vda"), ("Veneto", "region:ven")
+    ("Abruzzo", "Abruzzo"), ("Basilicata", "Basilicata"), ("Calabria", "Calabria"),
+    ("Campania", "Campania"), ("Emilia-Romagna", "Emilia-Romagna"), ("Friuli-Venezia Giulia", "Friuli-Venezia Giulia"),
+    ("Lazio", "Lazio"), ("Liguria", "Liguria"), ("Lombardia", "Lombardia"),
+    ("Marche", "Marche"), ("Molise", "Molise"), ("Piemonte", "Piemonte"),
+    ("Puglia", "Puglia"), ("Sardegna", "Sardegna"), ("Sicilia", "Sicilia"),
+    ("Toscana", "Toscana"), ("Trentino-Alto Adige", "Trentino-Alto Adige"), ("Umbria", "Umbria"),
+    ("Valle d'Aosta", "Valle d'Aosta"), ("Veneto", "Veneto")
 ]
 
 def safe_name(s):
