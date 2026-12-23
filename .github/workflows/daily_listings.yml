@@ -68,9 +68,13 @@ jobs:
         env:
           IMMOBILIARE_IT_PROXY: ${{ secrets.IMMOBILIARE_IT_PROXY }}
           TARGET_AREA: ${{ github.event.inputs.target_area != '' && github.event.inputs.target_area || matrix.regione }}
+          AREA_TEST: ${{ github.event.inputs.target_area }}
+          REGIONE: ${{ matrix.regione }}
+        # I nomi (es. "Valle d'Aosta") passano solo da variabili d'ambiente tra virgolette:
+        # scritti direttamente nello script, l'apostrofo spezza i comandi.
         run: |
-          if [ -n "${{ github.event.inputs.target_area }}" ] && [ "${{ matrix.regione }}" != "Abruzzo" ]; then
-            echo "Test singolo attivo su ${{ github.event.inputs.target_area }}: salto questo worker."
+          if [ -n "$AREA_TEST" ] && [ "$REGIONE" != "Abruzzo" ]; then
+            echo "Test singolo attivo su $AREA_TEST: salto questo worker."
             exit 0
           fi
           cp -r private_repo/immobiliare ./immobiliare
@@ -78,28 +82,52 @@ jobs:
 
       - name: Prepara file da salvare (anche se cancellato)
         if: always() && steps.scrape.outcome != 'skipped'
+        env:
+          AREA_TEST: ${{ github.event.inputs.target_area }}
+          REGIONE: ${{ matrix.regione }}
         run: |
-          if [ -d "./immobiliare" ]; then
-            if [ -z "${{ github.event.inputs.target_area }}" ]; then
-              rm -rf "private_repo/immobiliare/${{ matrix.regione }}"
-              cp -r "./immobiliare/${{ matrix.regione }}" private_repo/immobiliare/ 2>/dev/null || true
-            else
-              cp -rn ./immobiliare/* private_repo/immobiliare/ 2>/dev/null || true
-              cp -f ./immobiliare/*/*/*.csv private_repo/immobiliare/ 2>/dev/null || true
+          [ -d "./immobiliare" ] || exit 0
+          # stesso nome dei file di stato usato da aggiorna_annunci.py (safe_name)
+          AREA="${AREA_TEST:-$REGIONE}"
+          SUF=$(python3 -c 'import re,sys; s=sys.argv[1].strip() or "Altro"; print(re.sub(r"[\\/*?:\"<>|]","_",s) or "Altro")' "$AREA")
+          if [ -z "$AREA_TEST" ]; then
+            if [ -n "$REGIONE" ] && [ -d "./immobiliare/$REGIONE" ]; then
+              rm -rf "private_repo/immobiliare/$REGIONE"
+              cp -r "./immobiliare/$REGIONE" "private_repo/immobiliare/"
             fi
-            rm -f private_repo/immobiliare/.stato_${{ matrix.regione }}.txt private_repo/immobiliare/.id_giro_${{ matrix.regione }}.txt
-            cp -f ./immobiliare/.stato* ./immobiliare/.id_giro* private_repo/immobiliare/ 2>/dev/null || true
+          else
+            # test: gira un solo job, quindi si può riportare tutta la cartella
+            cp -a ./immobiliare/. private_repo/immobiliare/
           fi
+          # solo i file di stato di quest'area, non quelli (vecchi) delle altre regioni
+          for f in ".stato_$SUF.txt" ".id_giro_$SUF.txt"; do
+            rm -f "private_repo/immobiliare/$f"
+            [ -f "./immobiliare/$f" ] && cp -f "./immobiliare/$f" "private_repo/immobiliare/$f"
+          done
+          true
 
       - name: Salva e carica nella repository privata (anche se cancellato)
         if: always() && steps.scrape.outcome != 'skipped'
         working-directory: private_repo
+        env:
+          AREA_TEST: ${{ github.event.inputs.target_area }}
+          REGIONE: ${{ matrix.regione }}
         run: |
-          git config --local user.email "41898282+github-actions[bot]@https://github.com"
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           git add immobiliare/
-          if ! git diff --quiet || ! git diff --staged --quiet; then
-            git commit -m "Aggiornamento ${{ matrix.regione }} $(date +'%Y-%m-%d')"
+          # sicurezza: un job regionale può cancellare solo file della sua regione o i suoi file di stato
+          if [ -z "$AREA_TEST" ]; then
+            fuori=$(git diff --cached --name-only --diff-filter=D -z | tr '\0' '\n' \
+              | grep -v -F "immobiliare/$REGIONE/" | grep -v '^immobiliare/\.stato_' | grep -v '^immobiliare/\.id_giro_' | wc -l)
+            if [ "$fuori" -gt 0 ]; then
+              echo "::error::$fuori file di altre regioni sarebbero cancellati: non salvo niente"
+              git diff --cached --name-only --diff-filter=D | grep -v -F "immobiliare/$REGIONE/" | head -20
+              exit 1
+            fi
+          fi
+          if ! git diff --staged --quiet; then
+            git commit -m "Aggiornamento ${AREA_TEST:-$REGIONE} $(date +'%Y-%m-%d')"
             for i in 1 2 3 4 5 6 7 8 9 10; do
               git pull --rebase origin main && git push && break
               sleep $((RANDOM % 10 + 3))
