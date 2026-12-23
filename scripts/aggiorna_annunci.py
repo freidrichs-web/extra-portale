@@ -356,23 +356,50 @@ def proprieta_da_testo(it):
                 return nome
     return ""
 
-# anno scritto vicino alla parola giusta, nella stessa frase; "anni '70" e "1970s" non sono un anno preciso
-_ANNO = r"([12]\d{3})(?!\d|s\b|\s*(?:€|euro|m2|mq|m²|sqm))"
-_RX_COSTR = re.compile(r"\b(?:costruit\w+|edificat\w+|anno\s+(?:di\s+)?costruzione|risalent\w+|built|constructed|year\s+of\s+construction|"
-                       r"construction\s+year|dating\s+back)\b([^.;\n\d]{0,30})" + _ANNO, re.I)
-_RX_RISTR = re.compile(r"\b(?:ristrutturat\w+|ristrutturazione|rinnovat\w+|renovat\w+|refurbish\w+|restructured)\b([^.;\n\d]{0,35})" + _ANNO, re.I)
+# Anno o decennio scritto vicino alla parola giusta, nella stessa frase. Un anno preciso resta "1965",
+# un decennio ("anni '60", "anni sessanta", "1960s") diventa "1960-1969".
+_LETTERE = {"venti": 20, "trenta": 30, "quaranta": 40, "cinquanta": 50, "sessanta": 60, "settanta": 70,
+            "ottanta": 80, "novanta": 90, "duemila": 2000}
+_NO_UNITA = r"(?!\d|\s*(?:€|euro|m2|mq|m²|sqm|metri))"
+_QUANDO = (r"(?:(?:anni|decennio)\s+(?P<lett>" + "|".join(_LETTERE) + r")\b"
+           r"|anni\s*['’‘`]?\s*(?P<dec>[12]\d\d0|\d0)(?:['’]?s)?" + _NO_UNITA +
+           r"|(?P<ing>[12]\d\d0)['’]?s\b|(?:the|['’‘])\s*(?P<ing2>\d0)['’]?s\b"
+           r"|(?P<anno>[12]\d{3})(?!['’]?s\b)" + _NO_UNITA + ")")
+_RX_COSTR = re.compile(r"\b(?:costruit\w+|edificat\w+|anno\s+(?:di\s+)?costruzione|costruzione|risalent\w+|built|constructed|"
+                       r"year\s+of\s+construction|construction\s+year|dating\s+(?:back|from))\b(?P<mezzo>[^.;\n\d]{0,30}?)" + _QUANDO, re.I)
+_RX_RISTR = re.compile(r"\b(?:ristrutturat\w+|ristrutturazione|rinnovat\w+|renovat\w+|refurbish\w+|restructured)\b"
+                       r"(?P<mezzo>[^.;\n\d]{0,35}?)" + _QUANDO, re.I)
+# "palazzina anni '60", "stabile degli anni settanta", "1960s building": solo decenni, senza la parola "costruito"
+_RX_EDIFICIO = re.compile(r"\b(?:palazz\w+|stabile|edificio|immobile|condominio|fabbricato|casa|villa|villetta|building|house|property)\b"
+                          r"(?P<mezzo>[^.;,\n\d]{0,20}?)(?=anni\b|the\b|[12]\d\d0['’]?s\b)" + _QUANDO, re.I)
+_RX_EDIFICIO_ING = re.compile(r"\b(?P<ing>1[5-9]\d0|20[012]0)['’]?s\s+(?:\w+\s+)?(?:building|house|villa|property|condominium|block)\b", re.I)
 _ALTRO = re.compile(r"ristruttur|rinnov|renovat|refurbish|restructur|costru|built|construct", re.I)
 
 def anni_da_testo(it):
-    """(anno di costruzione, anno di ristrutturazione) se scritti nel titolo o nella descrizione, altrimenti vuoti."""
+    """(costruzione, ristrutturazione) se scritti nel titolo o nella descrizione, altrimenti vuoti."""
     t = " ".join(str(it.get(k) or "") for k in ("title", "caption", "description"))
-    def cerca(rx, minimo, massimo):
-        for m in rx.finditer(t):
-            if not _ALTRO.search(m.group(1)) and minimo <= int(m.group(2)) <= massimo:
-                return m.group(2)
-        return ""
     oggi = date.today().year
-    return cerca(_RX_COSTR, 1000, oggi + 4), cerca(_RX_RISTR, 1950, oggi + 1)
+    def valore(m, ristr):
+        g = m.groupdict()
+        if g.get("anno"):
+            a = int(g["anno"])
+            return a, str(a)
+        n = _LETTERE[g["lett"].lower()] if g.get("lett") else int(g.get("dec") or g.get("ing") or g.get("ing2"))
+        if n < 100:
+            # '30-'90 = Novecento; '00 = Duemila; '10 e '20 sono recenti solo per una ristrutturazione
+            n += 2000 if n == 0 or (ristr and n <= 20) else 1900
+        return n, f"{n}-{n + 9}"
+    def cerca(rxs, minimo, massimo, ristr):
+        for rx in rxs:
+            for m in rx.finditer(t):
+                if _ALTRO.search(m.groupdict().get("mezzo") or ""):
+                    continue
+                n, testo = valore(m, ristr)
+                if minimo <= n <= massimo:
+                    return testo
+        return ""
+    return (cerca((_RX_COSTR, _RX_EDIFICIO, _RX_EDIFICIO_ING), 1000, oggi + 4, False),
+            cerca((_RX_RISTR,), 1950, oggi + 1, True))
 
 def ha_privati(res):
     return any(inserzionista(x)[0] == "Privato" for x in res or [])
