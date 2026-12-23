@@ -87,11 +87,12 @@ req_count = 0
 # Come in notizie-portale (proxy_it.py): proxy pubblici italiani, prima quello che ha già funzionato.
 # Si passa a un altro proxy solo se quello in uso non arriva al sito (errore di rete); un rifiuto del
 # sito (anti-bot, 403, 429) non si aggira cambiando proxy: il giro si ferma e riprende la notte dopo.
-# Con il secret IMMOBILIARE_IT_PROXY impostato si usa solo quello.
+# Con il secret PROXY_ANNUNCI impostato si usa solo quello.
 import proxy_it
 
 SERVER_SCRIPT = os.path.join(BASE_DIR, "scraper_engine", "run.py")
-PROXY_FISSO = (os.environ.get("IMMOBILIARE_IT_PROXY") or "").strip() or None
+PROXY_FISSO = (os.environ.get("PROXY_ANNUNCI") or "").strip() or None
+VAR_PROXY = os.environ.get("MOTORE_VAR_PROXY") or "MOTORE_PROXY"     # variabile da cui il motore legge il proxy
 MAX_PROXY_ALL_AVVIO = 20      # proxy da provare prima di passare alla lettura diretta
 MAX_CAMBI_PROXY = 10          # cambi di proxy durante il giro, se quello in uso si spegne
 server_proc = None
@@ -128,9 +129,9 @@ def _avvia_motore(proxy):
     _ferma_motore()
     env = dict(os.environ)
     if proxy:
-        env["IMMOBILIARE_IT_PROXY"] = proxy
+        env[VAR_PROXY] = proxy
     else:
-        env.pop("IMMOBILIARE_IT_PROXY", None)
+        env.pop(VAR_PROXY, None)
     server_proc = subprocess.Popen([sys.executable, SERVER_SCRIPT], env=env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     proxy_in_uso = proxy
@@ -155,7 +156,7 @@ def _rifiuto(status, data):
 
 
 def _scegli_proxy(max_proxy):
-    """Avvia il motore con il primo proxy che porta a immobiliare.it. Restituisce False se il sito rifiuta."""
+    """Avvia il motore con il primo proxy che porta al sito. Restituisce False se il sito rifiuta."""
     for p in proxy_it.candidati(max_proxy):
         _avvia_motore(p)
         try:
@@ -167,7 +168,7 @@ def _scegli_proxy(max_proxy):
             print(f"Uso il proxy {p}", flush=True)
             return True
         if _rifiuto(st, d):
-            print(f"immobiliare.it rifiuta anche tramite proxy ({str(d)[:120]}): non provo altri proxy.", flush=True)
+            print(f"Il sito rifiuta anche tramite proxy ({str(d)[:120]}): non provo altri proxy.", flush=True)
             proxy_it.scarta(p)
             return False
         proxy_it.scarta(p)      # proxy spento o lento
@@ -182,7 +183,7 @@ def start_api_server():
         sys.exit(1)
     if PROXY_FISSO:
         _avvia_motore(PROXY_FISSO)
-        print("Server API pronto (proxy dal secret IMMOBILIARE_IT_PROXY)!", flush=True)
+        print("Server API pronto (proxy dal secret PROXY_ANNUNCI)!", flush=True)
         return
     _avvia_motore(None)
     try:
@@ -193,7 +194,7 @@ def start_api_server():
         print("Server API pronto (connessione diretta)!", flush=True)
         return
     if _rifiuto(st, d):
-        print(f"immobiliare.it rifiuta le richieste ({str(d)[:120]}): nessun aggiornamento, si riprova al prossimo giro.", flush=True)
+        print(f"Il sito rifiuta le richieste ({str(d)[:120]}): nessun aggiornamento, si riprova al prossimo giro.", flush=True)
         _ferma_motore()
         sys.exit(0)
     print(f"La connessione diretta non arriva al sito ({str(d)[:120]}): provo i proxy pubblici come riserva.", flush=True)

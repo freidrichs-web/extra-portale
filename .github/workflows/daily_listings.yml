@@ -19,7 +19,7 @@ on:
 
 # una sola esecuzione alla volta: se un giro completo dura più di una notte, la successiva aspetta
 concurrency:
-  group: annunci-immobiliare
+  group: annunci
   cancel-in-progress: false
 
 jobs:
@@ -73,13 +73,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh repo clone omkarcloud/immobiliare-it-scraper scraper_engine
-          pip install -r scraper_engine/requirements.txt requests
+          bash scripts/prepara_motore.sh
 
       - name: Esegui aggiornamento regione
         id: scrape
         env:
-          IMMOBILIARE_IT_PROXY: ${{ secrets.IMMOBILIARE_IT_PROXY }}
+          PROXY_ANNUNCI: ${{ secrets.PROXY_ANNUNCI }}
           TARGET_AREA: ${{ github.event.inputs.target_area != '' && github.event.inputs.target_area || matrix.regione }}
           AREA_TEST: ${{ github.event.inputs.target_area }}
           REGIONE: ${{ matrix.regione }}

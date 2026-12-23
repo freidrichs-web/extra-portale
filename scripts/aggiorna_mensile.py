@@ -52,7 +52,10 @@ def start_scraper_server():
             log("Server API gia attivo.")
             return None
     run_script = os.path.join(ENGINE_DIR, "run.py")
-    proc = subprocess.Popen([sys.executable, run_script], cwd=ENGINE_DIR, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    env = dict(os.environ)
+    if env.get("PROXY_ANNUNCI") and env.get("MOTORE_VAR_PROXY"):
+        env[env["MOTORE_VAR_PROXY"]] = env["PROXY_ANNUNCI"]
+    proc = subprocess.Popen([sys.executable, run_script], cwd=ENGINE_DIR, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for _ in range(30):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.settimeout(1)
@@ -266,7 +269,7 @@ if __name__ == "__main__":
         process_new_cities()
         d = api_get("/market/price_history?location=city:6737&contract=sale")
         lm = d["series"][-1].get("month") if isinstance(d, dict) and d.get("series") else None
-        log(f"Ultimo mese su Immobiliare.it: {lm}")
+        log(f"Ultimo mese disponibile: {lm}")
         if lm:
             update_latest(lm)
     finally:

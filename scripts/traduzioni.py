@@ -1,4 +1,4 @@
-"""Traduzioni in italiano dei testi che il motore immobiliare-it-scraper restituisce in inglese
+"""Traduzioni in italiano dei testi che il motore restituisce in inglese
 (l'italiano non è tra le sue lingue). Un valore che non è in tabella resta com'è."""
 import re
 

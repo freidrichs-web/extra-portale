@@ -29,12 +29,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh repo clone omkarcloud/immobiliare-it-scraper scraper_engine
-          pip install -r scraper_engine/requirements.txt
+          bash scripts/prepara_motore.sh
 
       - name: Esegui aggiornamento dati
         env:
-          IMMOBILIARE_IT_PROXY: ${{ secrets.IMMOBILIARE_IT_PROXY }}
+          PROXY_ANNUNCI: ${{ secrets.PROXY_ANNUNCI }}
         run: |
           cp -r private_repo/immobiliare ./immobiliare
           python scripts/aggiorna_mensile.py
