@@ -62,7 +62,21 @@ HEADER = [
     "ID", "Contratto", "Categoria", "Tipologia", "Titolo", "Prezzo_EUR", "Storico_Prezzi",
     "Superficie_m2", "Locali", "Camere", "Bagni", "Piano", "Condizioni", "Regione",
     "Provincia", "Comune", "Macrozona", "Microzona", "Via", "Civico", "Latitudine",
-    "Longitudine", "Telefoni", "Link", "Foto", "Stato", "Primo_Avvistamento", "Ultimo_Avvistamento"
+    "Longitudine", "Telefoni", "Link", "Foto", "Stato", "Primo_Avvistamento", "Ultimo_Avvistamento",
+    "Proprieta", "A_reddito", "Lusso"
+]
+COL = {h: i for i, h in enumerate(HEADER)}
+
+# Ricerche in più sulle vendite: chi compare in una di queste riceve il valore nella sua colonna.
+# Proprieta vuota = intera proprietà (l'annuncio non è uscito in nessuna ricerca per tipo di proprietà).
+RICERCHE_SPECIALI = [
+    ("ownership=bare", "Proprieta", "Nuda proprietà"),
+    ("ownership=usufruct", "Proprieta", "Usufrutto"),
+    ("ownership=partial", "Proprieta", "Parziale proprietà"),
+    ("ownership=fractional", "Proprieta", "Multiproprietà"),
+    ("ownership=land_lease", "Proprieta", "Diritto di superficie"),
+    ("investment=true", "A_reddito", "Sì"),
+    ("luxury=true", "Lusso", "Sì"),
 ]
 
 conn = None
@@ -157,7 +171,7 @@ def chiave_regione(nome):
             return f"region:{r['id']}"
     return None
 
-def save_results_grouped(results, run_ids, f_run):
+def save_results_grouped(results, run_ids, f_run, tag=None):
     grouped = {}
     for it in results:
         aid = str(it.get("id", ""))
@@ -199,6 +213,7 @@ def save_results_grouped(results, run_ids, f_run):
             ph = ", ".join(x.get("number", "") for x in (ag.get("phones") or []) if isinstance(x, dict))
             new_p = str(pr.get("amount") or "")
 
+            vecchio = local_db.get(aid)
             if aid in local_db:
                 old_p = str(local_db[aid][5] or "")
                 hist = str(local_db[aid][6] or old_p)
@@ -217,8 +232,12 @@ def save_results_grouped(results, run_ids, f_run):
                 loc.get("region"), loc.get("province"), loc.get("city"), loc.get("macrozone"),
                 loc.get("microzone"), loc.get("address"), loc.get("street_number"),
                 loc.get("latitude"), loc.get("longitude"), ph, it.get("link"),
-                it.get("photo"), "Attivo", primo, OGGI
+                it.get("photo"), "Attivo", primo, OGGI,
+                # le colonne delle ricerche speciali restano quelle già trovate
+                *(vecchio[COL[c]] if vecchio else "" for c in ("Proprieta", "A_reddito", "Lusso")),
             ]
+            if tag:
+                local_db[aid][COL[tag[0]]] = tag[1]
 
         with open(path, "w", newline="", encoding="utf-8-sig") as fo:
             w = csv.writer(fo, delimiter=";")
@@ -239,17 +258,21 @@ def main():
 
     interrupted = False
 
-    def scrape_node(label, loc_key, contr, cat, level="region"):
+    def scrape_node(label, loc_key, contr, cat, level="region", speciale=None):
+        """speciale: (filtro, colonna, valore) di RICERCHE_SPECIALI, o None per il giro normale"""
         nonlocal interrupted
         if time.time() - START_TIME > MAX_RUNTIME_SEC:
             interrupted = True
             return 0
 
-        node_id = f"{loc_key}|{contr}|{cat}"
+        node_id = f"{loc_key}|{contr}|{cat}" + (f"|{speciale[0]}" if speciale else "")
+        tag = (speciale[1], speciale[2]) if speciale else None
         if node_id in done_nodes:
             return 0
 
         extra = "" if contr == "auction" else "&private_only=true&exclude_auctions=true"
+        if speciale:
+            extra += "&" + speciale[0]
         q1 = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}{extra}&page=1"
         d1, blk = api_get(q1)
         if blk:
@@ -272,11 +295,11 @@ def main():
         if tp >= 80:
             sub = 0
             if level == "region" and d1.get("zones"):
-                sub = sum(scrape_node(z["name"], (z.get("key") or z["name"]), contr, cat, "province") for z in d1["zones"])
+                sub = sum(scrape_node(z["name"], (z.get("key") or z["name"]), contr, cat, "province", speciale) for z in d1["zones"])
             elif level == "province" and label in cities_by_prov:
-                sub = sum(scrape_node(cn, ck, contr, cat, "city") for cn, ck in cities_by_prov[label])
+                sub = sum(scrape_node(cn, ck, contr, cat, "city", speciale) for cn, ck in cities_by_prov[label])
             elif level == "city" and loc_key in zones_by_city:
-                sub = sum(scrape_node(zn, zk, contr, cat, "zone") for zn, zk in zones_by_city[loc_key])
+                sub = sum(scrape_node(zn, zk, contr, cat, "zone", speciale) for zn, zk in zones_by_city[loc_key])
 
             if interrupted:
                 return sub
@@ -286,7 +309,7 @@ def main():
                 done_nodes.add(node_id)
                 return sub
 
-        n_new = save_results_grouped(d1["results"], run_ids, f_run)
+        n_new = save_results_grouped(d1["results"], run_ids, f_run, tag)
         for pg in range(2, min(tp, 80) + 1):
             if time.time() - START_TIME > MAX_RUNTIME_SEC:
                 interrupted = True
@@ -302,7 +325,7 @@ def main():
                 interrupted = True
                 return n_new
             if dp.get("results"):
-                n_new += save_results_grouped(dp["results"], run_ids, f_run)
+                n_new += save_results_grouped(dp["results"], run_ids, f_run, tag)
 
         f_state.write(node_id + "\n")
         f_state.flush()
@@ -330,6 +353,13 @@ def main():
                     print(f"{rname} ({rkey}) [{co}/{ca}]: +{n} nuovi annunci", flush=True)
                 if interrupted:
                     break
+            # vendite: tipo di proprietà, a reddito, lusso (i terreni non hanno questi casi)
+            for filtro, colonna, valore in RICERCHE_SPECIALI:
+                for ca in CATEGORIE:
+                    if interrupted or ca == "land" or (filtro == "luxury=true" and ca != "residential"):
+                        continue
+                    n = scrape_node(rname, rkey, "sale", ca, "region", (filtro, colonna, valore))
+                    print(f"{rname} ({rkey}) [sale/{ca} {filtro}]: +{n} nuovi annunci", flush=True)
             if interrupted:
                 break
 
