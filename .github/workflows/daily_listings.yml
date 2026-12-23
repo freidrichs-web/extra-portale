@@ -11,7 +11,7 @@ on:
         default: ''
         type: string
       modalita:
-        description: 'auto = rapido ogni notte, completo la domenica o se un giro completo è in corso'
+        description: 'auto = rapido ogni notte; completo la domenica, se è a metà o se la regione non ne ha mai finito uno'
         required: false
         default: 'auto'
         type: choice
@@ -115,7 +115,7 @@ jobs:
             cp -a ./immobiliare/. private_repo/immobiliare/
           fi
           # solo i file di stato di quest'area, non quelli (vecchi) delle altre regioni
-          for f in ".stato_$SUF.txt" ".id_giro_$SUF.txt"; do
+          for f in ".stato_$SUF.txt" ".id_giro_$SUF.txt" ".completo_$SUF.txt"; do
             rm -f "private_repo/immobiliare/$f"
             [ -f "./immobiliare/$f" ] && cp -f "./immobiliare/$f" "private_repo/immobiliare/$f"
           done

@@ -44,6 +44,9 @@ TARGET_AREA = os.environ.get("TARGET_AREA", "").strip()
 SUFFIX = f"_{safe_name(TARGET_AREA)}" if TARGET_AREA else ""
 STATE_FILE = os.path.join(DATA_DIR, f".stato{SUFFIX}.txt")
 RUN_IDS_FILE = os.path.join(DATA_DIR, f".id_giro{SUFFIX}.txt")
+COMPLETO_FILE = os.path.join(DATA_DIR, f".completo{SUFFIX}.txt")   # data dell'ultimo giro completo finito
+# prima riga del file di stato: un giro iniziato con regole diverse (es. agenzie comprese) si ricomincia
+VERSIONE_GIRO = "#v2-solo-privati"
 
 match_reg = []
 if TARGET_AREA:
@@ -70,16 +73,10 @@ HEADER = [
 ]
 COL = {h: i for i, h in enumerate(HEADER)}
 
-# Ricerche in più sulle vendite: chi compare in una di queste riceve il valore nella sua colonna.
-# Proprieta vuota = intera proprietà (l'annuncio non è uscito in nessuna ricerca per tipo di proprietà).
+# Ricerca in più sulle vendite. Il filtro ownership non c'è: il sito lo ignora (stesso totale con e senza),
+# quindi la proprietà si legge dal testo; il lusso è già in ogni risultato (is_luxury).
 RICERCHE_SPECIALI = [
-    ("ownership=bare", "Proprieta", "Nuda proprietà"),
-    ("ownership=usufruct", "Proprieta", "Usufrutto"),
-    ("ownership=partial", "Proprieta", "Parziale proprietà"),
-    ("ownership=fractional", "Proprieta", "Multiproprietà"),
-    ("ownership=land_lease", "Proprieta", "Diritto di superficie"),
     ("investment=true", "A_reddito", "Sì"),
-    ("luxury=true", "Lusso", "Sì"),
 ]
 
 conn = None
@@ -341,12 +338,38 @@ def inserzionista(it):
         return "Costruttore", ag.get("name") or ""
     return "Agenzia", ag.get("name") or ""
 
+_PROPRIETA = [
+    ("Nuda proprietà", r"nuda\s+propriet|bare\s+(?:ownership|property)|naked\s+(?:ownership|property)"),
+    ("Multiproprietà", r"multipropriet|time[\s-]?share"),
+    ("Diritto di superficie", r"diritto\s+di\s+superficie|surface\s+rights?"),
+    ("Usufrutto", r"(?:vend\w*|cede\w*|cession\w*)\s+(?:del\s+|dell.\s*|l.\s*|di\s+)?usufrutto"),
+    ("Parziale proprietà", r"quota\s+(?:indivisa|di\s+propriet|del\s+50|pari\s+a)|undivided\s+(?:share|half)"),
+]
+
+def proprieta_da_testo(it):
+    """Tipo di proprietà scritto nel titolo o nella descrizione; vuoto = non indicato nel testo."""
+    t = " ".join(str(it.get(k) or "") for k in ("title", "caption", "description"))
+    for nome, rx in _PROPRIETA:
+        for m in re.finditer(rx, t, re.I):
+            if not re.search(r"\b(?:no|non|not|senza)\s+(?:\w+\s+){0,2}$", t[max(0, m.start() - 30):m.start()], re.I):
+                return nome
+    return ""
+
+def ha_privati(res):
+    return any(inserzionista(x)[0] == "Privato" for x in res or [])
+
+def da_tenere(it):
+    """Solo privati; le aste restano (vendite giudiziarie, il filtro sui privati non le riguarda)."""
+    return it.get("contract") == "auction" or inserzionista(it)[0] == "Privato"
+
 def save_results_grouped(results, run_ids, f_run, tag=None):
     global scartati_altre_regioni
     grouped = {}
     for it in results:
         aid = str(it.get("id", ""))
         if not aid:
+            continue
+        if not da_tenere(it):
             continue
         # le ricerche per zona possono sconfinare (es. "Parco Nazionale d'Abruzzo" dal Molise):
         # un annuncio di un'altra regione lo salva il job di quella regione, non questo
@@ -410,8 +433,11 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
                 loc.get("microzone"), loc.get("address"), loc.get("street_number"),
                 loc.get("latitude"), loc.get("longitude"), ph, it.get("link"),
                 it.get("photo"), "Attivo", primo, OGGI,
-                # le colonne delle ricerche speciali restano quelle già trovate
-                *(vecchio[COL[c]] if vecchio else "" for c in ("Proprieta", "A_reddito", "Lusso")),
+                # A_reddito viene da una ricerca a parte: resta quello già trovato
+                # senza descrizione nel risultato si tiene quello già letto
+                proprieta_da_testo(it) or (vecchio[COL["Proprieta"]] if vecchio and not it.get("description") else ""),
+                vecchio[COL["A_reddito"]] if vecchio else "",
+                "Sì" if it.get("is_luxury") else "",
                 *inserzionista(it),
             ]
             traduci_riga(local_db[aid], COL)   # tipologia, categoria, piano, titolo in italiano
@@ -425,21 +451,36 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
 
     return nuovi
 # Modalità del giro:
-#   completo: tutte le pagine (con le suddivisioni), le ricerche speciali e, a fine giro, i rimossi.
-#   rapido:   solo i risultati più recenti (sort=newest) finché non ci sono più novità: annunci nuovi e
-#             cambi di prezzo in pochi minuti; non segna rimossi e non tocca i file di stato del giro completo.
-#   auto:     completo se c'è un giro completo in corso, se la regione non ha ancora dati o se è domenica
-#             (inizio del giro settimanale); altrimenti rapido.
+#   completo: tutte le pagine dei privati, la ricerca "a reddito" e, a fine giro, i rimossi.
+#   rapido:   le prime pagine, dove il sito mette i privati pubblicati per ultimi, finché ci sono novità.
+#             Prende gli annunci nuovi; i cambi di prezzo degli annunci vecchi li vede il giro completo.
+#   auto:     completo se ce n'è uno a metà, se la regione non ne ha mai finito uno, la domenica o dopo
+#             8 giorni; altrimenti rapido. "rapido" scelto a mano vale solo se un completo è già stato finito.
 MODALITA = (os.environ.get("MODALITA") or "auto").strip().lower()
 PAGINE_SENZA_NOVITA = 2      # nel rapido ci si ferma dopo 2 pagine di fila senza novità
 
+def giro_in_corso():
+    """True se c'è un giro completo a metà iniziato con le regole attuali."""
+    if not os.path.exists(STATE_FILE):
+        return False
+    with open(STATE_FILE, encoding="utf-8") as f:
+        return f.readline().strip() == VERSIONE_GIRO
+
+def ultimo_completo():
+    try:
+        with open(COMPLETO_FILE, encoding="utf-8") as f:
+            return date.fromisoformat(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
 def scegli_modalita():
-    if MODALITA in ("completo", "rapido"):
-        return MODALITA
-    in_corso = any(os.path.exists(f) and os.path.getsize(f) > 0 for f in (STATE_FILE, RUN_IDS_FILE))
-    cartella = os.path.join(ANNUNCI_DIR, safe_name(REGIONI[0][0])) if match_reg else ANNUNCI_DIR
-    ha_dati = os.path.isdir(cartella) and any(f.endswith(".csv") for _, _, fs in os.walk(cartella) for f in fs)
-    if in_corso or not ha_dati or date.today().weekday() == 6:
+    fatto = ultimo_completo()
+    if MODALITA == "completo" or fatto is None:
+        return "completo"
+    if MODALITA == "rapido":
+        return "rapido"
+    giorni = (date.today() - fatto).days
+    if giro_in_corso() or giorni >= 8 or (date.today().weekday() == 6 and giorni > 0):
         return "completo"
     return "rapido"
 
@@ -456,7 +497,10 @@ def annunci_noti(rname):
 
 def giro_rapido(rname, rkey):
     noti = annunci_noti(rname)
-    nessuno = open(os.devnull, "w")
+    # con un giro completo a metà, gli annunci visti qui contano anche per quello (o a fine giro
+    # quelli nuovi risulterebbero rimossi)
+    f_visti = open(RUN_IDS_FILE, "a", encoding="utf-8") if giro_in_corso() else open(os.devnull, "w")
+    visti = set()
     pagine = nuovi = cambi = 0
     print(f"AGGIORNAMENTO RAPIDO {rname} ({rkey}): {len(noti)} annunci già salvati", flush=True)
     for co in CONTRATTI:
@@ -468,7 +512,7 @@ def giro_rapido(rname, rkey):
                     print("Tempo finito.", flush=True)
                     return
                 d, blk = api_get(f"/properties/search?location={urllib.parse.quote(rkey)}&contract={co}"
-                                 f"&category={ca}{extra}&sort=newest&page={pg}")
+                                 f"&category={ca}{extra}&page={pg}")
                 if blk:
                     print("PAUSA ANTI-BOT: salvato quello che c'era, si riprova al prossimo giro.", flush=True)
                     return
@@ -481,6 +525,8 @@ def giro_rapido(rname, rkey):
                 pagine += 1
                 novita = 0
                 for it in res:
+                    if not da_tenere(it):
+                        continue
                     aid = str(it.get("id", ""))
                     prezzo = str((it.get("price") or {}).get("amount") or "")
                     if aid not in noti:
@@ -488,7 +534,9 @@ def giro_rapido(rname, rkey):
                     elif prezzo and prezzo != noti[aid]:
                         novita += 1; cambi += 1
                     noti[aid] = prezzo or noti.get(aid, "")
-                save_results_grouped(res, set(), nessuno)
+                save_results_grouped(res, visti, f_visti)
+                if co != "auction" and not ha_privati(res):
+                    break       # finiti i privati: da qui in poi il sito mette solo agenzie
                 senza = 0 if novita else senza + 1
                 if senza >= PAGINE_SENZA_NOVITA or pg >= (d.get("total_pages") or 1):
                     break
@@ -507,6 +555,12 @@ def main():
         return sorted(p for p in cities_by_prov if stessa_regione(REGIONE_DI.get(p), regione))
 
     completo = modalita == "completo"
+    if completo and not giro_in_corso():
+        for f in (STATE_FILE, RUN_IDS_FILE):
+            if os.path.exists(f):
+                os.remove(f)
+        with open(STATE_FILE, "w", encoding="utf-8") as f:
+            f.write(VERSIONE_GIRO + "\n")
     done_nodes = set(l.strip() for l in open(STATE_FILE, encoding="utf-8")) if completo and os.path.exists(STATE_FILE) else set()
     # nel rapido i file di stato del giro completo non si aprono (né si creano)
     f_state = open(STATE_FILE, "a", encoding="utf-8") if completo else open(os.devnull, "w")
@@ -519,6 +573,8 @@ def main():
     def scrape_node(label, loc_key, contr, cat, level="region", speciale=None):
         """speciale: (filtro, colonna, valore) di RICERCHE_SPECIALI, o None per il giro normale"""
         nonlocal interrupted
+        if interrupted:         # dopo un blocco o un errore non si fanno altre richieste
+            return 0
         if time.time() - START_TIME > MAX_RUNTIME_SEC:
             interrupted = True
             return 0
@@ -543,15 +599,29 @@ def main():
             print(f"ERRORE su {node_id}: interrompo per non segnare annunci come rimossi.", flush=True)
             interrupted = True
             return 0
-        if not d1.get("results"):
+        def fatto():
             f_state.write(node_id + "\n")
             f_state.flush()
             done_nodes.add(node_id)
+
+        # private_only non toglie le agenzie: le mette dopo i privati. Prima pagina senza privati = finiti.
+        privati = contr != "auction"
+        if not d1.get("results") or (privati and not ha_privati(d1["results"])):
+            fatto()
             return 0
 
         tp = d1.get("total_pages") or 1
-        if tp >= 80:
-            sub = 0
+        dividi = tp >= 80
+        if dividi and privati:
+            # il totale comprende le agenzie: si divide solo se anche l'ultima pagina ha ancora privati
+            d80, blk = api_get(q1[:-1] + "80")
+            if blk or d80 is None:
+                print(f"{'PAUSA ANTI-BOT' if blk else 'ERRORE'} su {node_id} pagina 80: interrompo.", flush=True)
+                interrupted = True
+                return 0
+            dividi = ha_privati(d80.get("results"))
+        if dividi:
+            sub, diviso = 0, True
             if level == "region" and province_della_regione(label):
                 # le province dal nostro elenco, ognuna con la sua chiave (le "zone" del sito per una regione
                 # sono senza chiave e mescolano province e aree come "Penisola Sorrentina" o "Parco Nazionale")
@@ -567,13 +637,13 @@ def main():
                 sub = sum(scrape_node(cn, ck, contr, cat, "city", speciale) for cn, ck in cities_by_prov[label])
             elif level == "city" and loc_key in zones_by_city:
                 sub = sum(scrape_node(zn, zk, contr, cat, "zone", speciale) for zn, zk in zones_by_city[loc_key])
+            else:
+                diviso = False      # non si può dividere oltre: si leggono le 80 pagine disponibili
 
             if interrupted:
                 return sub
-            if sub > 0:
-                f_state.write(node_id + "\n")
-                f_state.flush()
-                done_nodes.add(node_id)
+            if diviso:
+                fatto()
                 return sub
 
         n_new = save_results_grouped(d1["results"], run_ids, f_run, tag)
@@ -593,10 +663,10 @@ def main():
                 return n_new
             if dp.get("results"):
                 n_new += save_results_grouped(dp["results"], run_ids, f_run, tag)
+            if privati and not ha_privati(dp.get("results")):
+                break
 
-        f_state.write(node_id + "\n")
-        f_state.flush()
-        done_nodes.add(node_id)
+        fatto()
         return n_new
 
     try:
@@ -624,11 +694,10 @@ def main():
                     print(f"{rname} ({rkey}) [{co}/{ca}]: +{n} nuovi annunci", flush=True)
                 if interrupted:
                     break
-            # vendite: tipo di proprietà e a reddito in tutte le categorie (terreni compresi: usufrutto,
-            # quote e diritto di superficie sono frequenti proprio lì), lusso solo per le case
+            # vendite con l'inquilino dentro, in tutte le categorie
             for filtro, colonna, valore in RICERCHE_SPECIALI:
                 for ca in CATEGORIE:
-                    if interrupted or (filtro == "luxury=true" and ca != "residential"):
+                    if interrupted:
                         continue
                     n = scrape_node(rname, rkey, "sale", ca, "region", (filtro, colonna, valore))
                     print(f"{rname} ({rkey}) [sale/{ca} {filtro}]: +{n} nuovi annunci", flush=True)
@@ -639,14 +708,17 @@ def main():
         f_run.close()
 
         if not interrupted and (not TARGET_AREA or match_reg):
-            rimossi = 0
+            rimossi = tolti = 0
             scan_dir = os.path.join(ANNUNCI_DIR, safe_name(REGIONI[0][0])) if match_reg else ANNUNCI_DIR
             attivi_prima = 0
             for root, _, files in os.walk(scan_dir):
                 for fn in files:
                     if fn.endswith(".csv"):
                         with open(os.path.join(root, fn), encoding="utf-8-sig") as f:
-                            attivi_prima += sum(1 for r in csv.reader(f, delimiter=";") if len(r) > 25 and r[25] == "Attivo")
+                            # solo privati e aste: le righe di agenzie (o senza inserzionista, salvate prima
+                            # di saperlo) non si cercano più e falserebbero il confronto
+                            attivi_prima += sum(1 for r in csv.reader(f, delimiter=";") if len(r) > 25 and r[25] == "Attivo"
+                                                and (r[1] == "Asta" or (len(r) > COL["Inserzionista"] and r[COL["Inserzionista"]] == "Privato")))
             visti = len(run_ids)
             # se in questo giro si è visto meno della metà degli annunci attivi, è quasi sempre un blocco
             # o un errore del sito, non una vendita in massa: non si segna niente come rimosso
@@ -661,6 +733,16 @@ def main():
                     with open(fp, encoding="utf-8-sig") as f:
                         rows = list(csv.reader(f, delimiter=";"))
                     changed = False
+                    # agenzie e costruttori salvati prima: si tolgono (restano nella storia della repo)
+                    tenute = [r for r in rows[1:] if r and (r[0] in run_ids or r[1] in ("Asta", "auction")
+                              or (len(r) > COL["Inserzionista"] and r[COL["Inserzionista"]] == "Privato"))]
+                    if len(tenute) < len(rows) - 1:
+                        tolti += len(rows) - 1 - len(tenute)
+                        rows = [rows[0]] + tenute
+                        changed = True
+                        if not tenute:
+                            os.remove(fp)
+                            continue
                     for r in rows[1:]:
                         if len(r) > 25 and r[0] not in run_ids and r[25] == "Attivo":
                             r[25] = f"Rimosso ({OGGI})"
@@ -675,6 +757,10 @@ def main():
                 os.remove(STATE_FILE)
             if os.path.exists(RUN_IDS_FILE):
                 os.remove(RUN_IDS_FILE)
+            if scan_dir:
+                with open(COMPLETO_FILE, "w", encoding="utf-8") as f:
+                    f.write(OGGI + "\n")
+            print(f"Annunci di agenzie e costruttori tolti: {tolti}", flush=True)
             print(f"Annunci di altre regioni scartati: {scartati_altre_regioni}", flush=True)
             print(f"GIRO COMPLETO TERMINATO! Attivi: {len(run_ids)} | Nuovi rimossi: {rimossi}", flush=True)
         else:
