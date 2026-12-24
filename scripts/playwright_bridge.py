@@ -17,6 +17,45 @@ PROXY_URL = (
     or ""
 ).strip() or None
 
+LOG_PATH = os.environ.get("BRIDGE_LOG_PATH", "bridge_debug.log")
+
+
+class TeeStream:
+    def __init__(self, primary, log_file):
+        self.primary = primary
+        self.log_file = log_file
+
+    def write(self, data):
+        if not data:
+            return 0
+        try:
+            self.primary.write(data)
+            self.primary.flush()
+        except Exception:
+            pass
+        try:
+            self.log_file.write(data)
+            self.log_file.flush()
+        except Exception:
+            pass
+        return len(data)
+
+    def flush(self):
+        for s in (self.primary, self.log_file):
+            try:
+                s.flush()
+            except Exception:
+                pass
+
+
+def setup_logging():
+    try:
+        log_f = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+        sys.stdout = TeeStream(sys.stdout, log_f)
+        sys.stderr = TeeStream(sys.stderr, log_f)
+    except Exception:
+        pass
+
 
 def log_err(msg):
     print(f"[playwright_bridge] {msg}", file=sys.stderr, flush=True)
@@ -76,7 +115,6 @@ class BridgeState:
             pass
 
     def warmup_home(self):
-        """Visita prima la home per inizializzare cookie/sessione e chiudere eventuali banner."""
         resp = self.page.goto(f"{BASE_URL}/", wait_until="domcontentloaded", timeout=45000)
         status = resp.status if resp else 502
         html = self.page.content()
@@ -85,9 +123,9 @@ class BridgeState:
             return status, {"error": f"blocked on warmup (HTTP {status})"}
 
         for selector in (
-            "button:has-text(\"Accetta\")",
-            "button:has-text(\"Accetta tutto\")",
-            "button:has-text(\"Accept all\")",
+            'button:has-text("Accetta")',
+            'button:has-text("Accetta tutto")',
+            'button:has-text("Accept all")',
             "#didomi-notice-agree-button",
         ):
             try:
@@ -230,6 +268,7 @@ def _init_state_bg():
 
 
 def main():
+    setup_logging()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     t = threading.Thread(target=_init_state_bg, daemon=True)
     t.start()
