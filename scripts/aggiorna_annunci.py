@@ -106,7 +106,7 @@ proxy_in_uso = None
 cambi_proxy = 0
 
 
-ORE_PAUSA_BLOCCO = 6          # dopo un rifiuto del sito nessuna regione fa richieste per queste ore
+ORE_PAUSA_BLOCCO = 24         # dopo un rifiuto del sito nessuna regione fa richieste per queste ore
 
 
 def segna_blocco():
