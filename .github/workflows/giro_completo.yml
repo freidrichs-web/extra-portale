@@ -1,7 +1,7 @@
 name: Annunci - giro completo
 
-# Tutti gli annunci, prezzi e rimossi, a pezzi: due volte al giorno, 3 regioni, 30 pagine ciascuna. Di fila per ore il
-# sito blocca (24/12/2026). Ogni pezzo riprende dalla pagina a cui era arrivato il precedente.
+# Tutti gli annunci, prezzi e rimossi: due volte al giorno, fino a 3 regioni, con gli stessi criteri del giro dal PC
+# (scripts/giro_a_pezzi.sh). Ogni turno riprende dalla pagina a cui era arrivato il precedente.
 on:
   schedule:
     - cron: '17 12 * * *'     # 13:17 in Italia (14:17 con l'ora legale)
@@ -76,7 +76,7 @@ jobs:
     name: ${{ matrix.regione }}
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 1      # primo giorno una regione alla volta (25/12/2026); se regge, 3
       matrix:
         regione: ${{ fromJSON(needs.turno.outputs.regioni) }}
     uses: ./.github/workflows/raccolta_regione.yml

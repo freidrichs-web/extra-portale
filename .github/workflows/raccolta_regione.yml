@@ -59,10 +59,9 @@ jobs:
           PROXY_ANNUNCI: ${{ secrets.PROXY_ANNUNCI }}
           TARGET_AREA: ${{ inputs.regione }}
           MODALITA: ${{ inputs.modalita }}
-          PAGINE_MAX: ${{ inputs.modalita == 'completo' && '30' || '' }}
         run: |
           cp -r private_repo/immobiliare ./immobiliare
-          python scripts/aggiorna_annunci.py
+          if [ "$MODALITA" = completo ]; then bash scripts/giro_a_pezzi.sh; else python -u scripts/aggiorna_annunci.py; fi
 
       - name: Prepara file da salvare (anche se cancellato)
         if: always() && steps.scrape.outcome != 'skipped'
