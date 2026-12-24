@@ -13,7 +13,7 @@ from datetime import date, datetime, timezone
 
 from traduzioni import traduci_riga
 from aggiorna_mensile import REGIONE_DI   # provincia -> regione
-from campi import civico
+from campi import civico, data_asta
 from pausa import leggi_ora, motivo_pausa, ore_da, testi_blocco
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -80,7 +80,7 @@ HEADER = [
     "Longitudine", "Telefoni", "Link", "Foto", "Stato", "Primo_Avvistamento", "Ultimo_Avvistamento",
     "Proprieta", "A_reddito", "Lusso", "Inserzionista", "Nome_inserzionista",
     "Riscaldamento", "Dotazioni", "Anno_costruzione", "Anno_ristrutturazione",
-    "Ascensore", "Box_posto_auto"
+    "Ascensore", "Box_posto_auto", "Data_asta"
 ]
 COL = {h: i for i, h in enumerate(HEADER)}
 
@@ -533,6 +533,7 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
                 *(nuovo or (vecchio[COL[c]] if vecchio and not it.get("description") else "")
                   for nuovo, c in zip(anni_da_testo(it), ("Anno_costruzione", "Anno_ristrutturazione"))),
                 {True: "Sì", False: "No"}.get(it.get("has_lift"), ""), it.get("garage") or "",
+                data_asta(it.get("main_features")) or (vecchio[COL["Data_asta"]] if vecchio else ""),
             ]
             traduci_riga(local_db[aid], COL)   # tipologia, categoria, piano, titolo in italiano
             if tag:
