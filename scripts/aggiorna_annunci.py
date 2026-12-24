@@ -106,7 +106,9 @@ proxy_in_uso = None
 cambi_proxy = 0
 
 
-ORE_PAUSA_BLOCCO = 24         # dopo un rifiuto del sito nessuna regione fa richieste per queste ore
+# fermo deciso a mano: fino a quest'ora (UTC) nessuna richiesta, nemmeno con l'avvio manuale
+FERMO_FINO = datetime(2026, 12, 25, 10, 40, tzinfo=timezone.utc)     # 25/12 alle 11:40 in Italia
+ORE_PAUSA_BLOCCO = 6          # dopo un rifiuto del sito nessuna regione fa richieste per queste ore
 
 
 def segna_blocco():
@@ -634,6 +636,9 @@ def giro_rapido(rname, rkey):
 
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
+    if datetime.now(timezone.utc) < FERMO_FINO:
+        print(f"Raccolta ferma fino al {FERMO_FINO:%d/%m/%Y %H:%M} UTC: turno saltato.", flush=True)
+        return
     ore = ore_dal_blocco()
     if ore is not None and ore < ORE_PAUSA_BLOCCO:
         print(f"Il sito ha rifiutato le richieste {ore:.1f} ore fa: turno saltato, si riprova dopo {ORE_PAUSA_BLOCCO} ore.", flush=True)
