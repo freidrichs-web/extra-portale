@@ -2,7 +2,7 @@
 import os
 from datetime import datetime, timezone
 
-FERMO_FINO = datetime(2026, 12, 25, 10, 40, tzinfo=timezone.utc)     # 25/12 alle 11:40 in Italia
+FERMO_FINO = datetime(2026, 12, 25, 10, 40, tzinfo=timezone.utc)     # 25/12 alle 11:40 in Italia; vale solo su GitHub
 ORE_PAUSA_BLOCCO = 6      # dopo un rifiuto, in qualunque regione, si fermano tutte per queste ore
 
 
@@ -20,7 +20,7 @@ def ore_da(t):
 
 def motivo_pausa(testi_blocco):
     """testi_blocco: contenuto dei file .blocco_*.txt. Restituisce il motivo della pausa, o None."""
-    if datetime.now(timezone.utc) < FERMO_FINO:
+    if os.environ.get("GITHUB_ACTIONS") == "true" and datetime.now(timezone.utc) < FERMO_FINO:
         return f"Raccolta ferma fino al {FERMO_FINO:%d/%m/%Y %H:%M} UTC"
     ultimi = [t for t in map(leggi_ora, testi_blocco) if t]
     if ultimi and ore_da(max(ultimi)) < ORE_PAUSA_BLOCCO:
