@@ -745,7 +745,9 @@ def main():
 
         def leggi_pagine(da_pagina, tp, n_new):
             nonlocal interrupted
-            for pg in range(da_pagina, min(tp, 80) + 1):
+            pg = da_pagina - 1
+            while pg < min(tp, 80):
+                pg += 1
                 if basta():
                     interrupted = True
                     return n_new
@@ -759,6 +761,7 @@ def main():
                     print(f"ERRORE pagina {pg} di {node_id}: interrompo, il nodo si rifà al prossimo giro.", flush=True)
                     interrupted = True
                     return n_new
+                tp = dp.get("total_pages") or tp      # la lista può allungarsi tra un pezzo e l'altro
                 if dp.get("results"):
                     n_new += save_results_grouped(dp["results"], run_ids, f_run, tag)
                 if privati and not ha_privati(dp.get("results")):
