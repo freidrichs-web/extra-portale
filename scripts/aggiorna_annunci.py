@@ -817,6 +817,9 @@ def main():
                 n_new += save_results_grouped(dp["results"], run_ids, f_run, tag)
             if privati and not ha_privati(dp.get("results")):
                 break
+            if pg % 5 == 0:
+                print(f"  {time.strftime('%H:%M')} {contr}/{cat} {label}: pagina {pg} (al massimo {min(tp, 80)}), "
+                      f"{len(run_ids)} annunci visti nel giro, {n_new} nuovi", flush=True)
 
         fatto()
         return n_new
