@@ -23,6 +23,12 @@ ANNUNCI_DIR = os.path.join(DATA_DIR, "Annunci")
 
 CONTRATTI = ("sale", "rent", "auction")
 CATEGORIE = ("residential", "new_builds", "land", "garages", "shops", "offices", "warehouses", "buildings", "storage")
+
+def categorie(contratto):
+    """Le aste non si cercano in new_builds: ridà gli annunci già letti in residential (24/12/2026: 10 regioni,
+    300 minuti, 0 annunci nuovi)."""
+    return tuple(c for c in CATEGORIE if not (contratto == "auction" and c == "new_builds"))
+
 OGGI = date.today().isoformat()
 START_TIME = time.time()
 MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60
@@ -562,7 +568,7 @@ def giro_rapido(rname, rkey):
     pagine = nuovi = cambi = 0
     print(f"AGGIORNAMENTO RAPIDO {rname} ({rkey}): {len(noti)} annunci già salvati", flush=True)
     for co in CONTRATTI:
-        for ca in CATEGORIE:
+        for ca in categorie(co):
             extra = "" if co == "auction" else "&private_only=true&exclude_auctions=true"
             senza = 0
             for pg in range(1, 81):
@@ -748,7 +754,7 @@ def main():
         print(f"Avvio aggiornamento annunci privati su {REGIONI} (già visti nel ciclo: {len(run_ids)})...", flush=True)
         for rname, rkey in REGIONI:
             for co in CONTRATTI:
-                for ca in CATEGORIE:
+                for ca in categorie(co):
                     if interrupted:
                         break
                     n = scrape_node(rname, rkey, co, ca, "region")
