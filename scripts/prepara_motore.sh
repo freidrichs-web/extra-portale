@@ -8,5 +8,8 @@ while IFS= read -r v; do [ -n "$v" ] && echo "::add-mask::$v"; done < <(val nasc
 REPO=$(val repo | head -1)
 [ -n "$REPO" ] || { echo "::error::repo mancante in $CONF"; exit 1; }
 gh repo clone "$REPO" scraper_engine -- --quiet --depth 1
-pip install -q -r scraper_engine/requirements.txt requests
+pip install -q -r scraper_engine/requirements.txt requests playwright
+if [ ! -d "$HOME/.cache/ms-playwright" ]; then
+  python -m playwright install --with-deps chromium
+fi
 echo "MOTORE_VAR_PROXY=$(val var_proxy | head -1)" >> "$GITHUB_ENV"
