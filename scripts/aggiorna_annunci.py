@@ -628,6 +628,9 @@ def main():
 
     interrupted = False
 
+    def fine():
+        return " (interrotto, nessun'altra richiesta)" if interrupted else ""
+
     def scrape_node(label, loc_key, contr, cat, level="region", speciale=None):
         """speciale: (filtro, colonna, valore) di RICERCHE_SPECIALI, o None per il giro normale"""
         nonlocal interrupted
@@ -749,7 +752,7 @@ def main():
                     if interrupted:
                         break
                     n = scrape_node(rname, rkey, co, ca, "region")
-                    print(f"{rname} ({rkey}) [{co}/{ca}]: +{n} nuovi annunci", flush=True)
+                    print(f"{rname} ({rkey}) [{co}/{ca}]: +{n} nuovi annunci{fine()}", flush=True)
                 if interrupted:
                     break
             # vendite con l'inquilino dentro, in tutte le categorie
@@ -758,7 +761,7 @@ def main():
                     if interrupted:
                         continue
                     n = scrape_node(rname, rkey, "sale", ca, "region", (filtro, colonna, valore))
-                    print(f"{rname} ({rkey}) [sale/{ca} {filtro}]: +{n} nuovi annunci", flush=True)
+                    print(f"{rname} ({rkey}) [sale/{ca} {filtro}]: +{n} nuovi annunci{fine()}", flush=True)
             if interrupted:
                 break
 
@@ -826,7 +829,7 @@ def main():
             print(f"Annunci di altre regioni scartati: {scartati_altre_regioni}", flush=True)
             print(f"GIRO COMPLETO TERMINATO! Attivi: {len(run_ids)} | Nuovi rimossi: {rimossi}", flush=True)
         else:
-            print("Sessione completata per l'area richiesta.", flush=True)
+            print("Giro interrotto: riprende da qui al prossimo avvio." if interrupted else "Sessione completata per l'area richiesta.", flush=True)
     finally:
         _ferma_motore()
 
