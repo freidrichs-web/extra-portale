@@ -23,7 +23,10 @@ ZONE_FILE = os.path.join(DATA_DIR, "tutte_le_zone_immobiliare.txt")
 # annunci: immobiliare/Annunci/<regione>/<provincia>/<comune>.csv (i file di stato restano in immobiliare/)
 ANNUNCI_DIR = os.path.join(DATA_DIR, "Annunci")
 
-CONTRATTI = ("sale", "rent", "auction")
+# Le aste non si leggono più (24/12/2026): quelle già salvate restano come sono e non si segnano come rimosse.
+# Per riprenderle basta rimettere "auction" qui.
+CONTRATTI = ("sale", "rent")
+ASTE = "auction" in CONTRATTI
 CATEGORIE = ("residential", "new_builds", "land", "garages", "shops", "offices", "warehouses", "buildings", "storage")
 
 def categorie(contratto):
@@ -850,7 +853,7 @@ def main():
                     break
             # a reddito e tipo di proprietà
             for filtro, colonna, valore, contratti, cats in RICERCHE_SPECIALI:
-                for co in contratti:
+                for co in (c for c in contratti if c in CONTRATTI):
                     for ca in cats:
                         if interrupted:
                             continue
@@ -873,7 +876,7 @@ def main():
                             # solo privati e aste: le righe di agenzie (o senza inserzionista, salvate prima
                             # di saperlo) non si cercano più e falserebbero il confronto
                             attivi_prima += sum(1 for r in csv.reader(f, delimiter=";") if len(r) > 25 and r[25] == "Attivo"
-                                                and (r[1] == "Asta" or (len(r) > COL["Inserzionista"] and r[COL["Inserzionista"]] == "Privato")))
+                                                and ((ASTE and r[1] == "Asta") or (len(r) > COL["Inserzionista"] and r[COL["Inserzionista"]] == "Privato")))
             visti = len(run_ids)
             # se in questo giro si è visto meno della metà degli annunci attivi, è quasi sempre un blocco
             # o un errore del sito, non una vendita in massa: non si segna niente come rimosso
@@ -899,6 +902,8 @@ def main():
                             os.remove(fp)
                             continue
                     for r in rows[1:]:
+                        if not ASTE and r[1] in ("Asta", "auction"):
+                            continue
                         if len(r) > 25 and r[0] not in run_ids and r[25] == "Attivo":
                             # aste: l'elenco del sito cambia ordine durante la lettura e qualcuna sfugge a un
                             # giro; si segna rimossa solo se manca da almeno 8 giorni (due giri settimanali)

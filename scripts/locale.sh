@@ -87,7 +87,7 @@ REGIONE=$(python -c 'import sys; sys.path.insert(0, "scripts"); from turno impor
 [ -n "$REGIONE" ] || { echo "Regione non riconosciuta: scrivila per intero, ad esempio Friuli-Venezia Giulia."; exit 1; }
 
 if [ -z "${GIRO:-}" ]; then
-  echo; echo "R = rapido, solo annunci nuovi (circa un'ora)"
+  echo; echo "R = rapido, solo annunci nuovi (circa mezz'ora)"
   echo "C = completo, tutti gli annunci, prezzi, rimossi, tipo di proprietà (da qualche ora a più giorni)"
   read -r -p "Quale giro? (Invio = rapido): " GIRO || true
 fi
