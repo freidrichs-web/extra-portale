@@ -15,5 +15,9 @@ if [ -n "$P" ]; then
 else
   echo "::warning::il motore è cambiato: box e posto auto non verranno salvati"
 fi
+# il filtro sul tipo di proprietà: il sito vuole ownershipTypes[], il motore manda un nome che il sito ignora
+if grep -rq '"tipoProprieta\[\]"' scraper_engine --include=api.py; then
+  grep -rl '"tipoProprieta\[\]"' scraper_engine --include=api.py | xargs sed -i 's/"tipoProprieta\[\]"/"ownershipTypes[]"/'
+fi
 pip install -q -r scraper_engine/requirements.txt requests
 echo "MOTORE_VAR_PROXY=$(val var_proxy | head -1)" >> "$GITHUB_ENV"

@@ -84,13 +84,16 @@ HEADER = [
 ]
 COL = {h: i for i, h in enumerate(HEADER)}
 
-# Ricerca in più sulle vendite. Il filtro ownership non c'è: il sito lo ignora (stesso totale con e senza),
-# quindi la proprietà si legge dal testo; il lusso è già in ogni risultato (is_luxury).
+# Ricerche in più del giro completo, per quello che nei risultati non è scritto: (filtro, colonna, valore, contratti, categorie).
+# Le categorie sono solo quelle dove il sito applica il filtro: altrove lo ignora e ridà tutti gli annunci.
+# Proprietà vuota = intera proprietà o non indicata da chi ha pubblicato.
 RICERCHE_SPECIALI = [
-    ("investment=true", "A_reddito", "Sì"),
+    ("investment=true", "A_reddito", "Sì", ("sale",), ("residential", "offices")),
+] + [
+    (f"ownership={k}", "Proprieta", v, ("sale", "auction"), ("residential",))
+    for k, v in (("bare", "Nuda proprietà"), ("partial", "Parziale proprietà"), ("usufruct", "Usufrutto"),
+                 ("fractional", "Multiproprietà"), ("land_lease", "Diritto di superficie"))
 ]
-# solo dove il sito applica il filtro: nelle altre categorie lo ignora e ridà tutti gli annunci (24/12/2026)
-CATEGORIE_SPECIALI = ("residential", "offices")
 
 conn = None
 req_count = 0
@@ -520,9 +523,9 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
                 loc.get("street_number") or civico(it.get("title"), loc.get("address")),
                 loc.get("latitude"), loc.get("longitude"), ph, it.get("link"),
                 it.get("photo"), "Attivo", primo, OGGI,
-                # A_reddito viene da una ricerca a parte: resta quello già trovato
+                # A_reddito e Proprieta vengono da ricerche a parte: resta quello già trovato
                 # senza descrizione nel risultato si tiene quello già letto
-                proprieta_da_testo(it) or (vecchio[COL["Proprieta"]] if vecchio and not it.get("description") else ""),
+                proprieta_da_testo(it) or (vecchio[COL["Proprieta"]] if vecchio else ""),
                 vecchio[COL["A_reddito"]] if vecchio else "",
                 "Sì" if it.get("is_luxury") else "",
                 *inserzionista(it),
@@ -700,6 +703,8 @@ def main():
     def fine():
         return " (interrotto, nessun'altra richiesta)" if interrupted else ""
 
+    totali = {}      # (contratto, categoria) -> totale della regione senza filtri in più
+
     def scrape_node(label, loc_key, contr, cat, level="region", speciale=None):
         """speciale: (filtro, colonna, valore) di RICERCHE_SPECIALI, o None per il giro normale"""
         nonlocal interrupted
@@ -736,11 +741,13 @@ def main():
 
         if speciale and level == "region" and d1.get("results"):
             # se il totale non cala, il sito sta ignorando il filtro: non si segna niente
-            d0, blk = api_get(q1.replace("&" + speciale[0], ""))
-            if blk or d0 is None:
-                interrupted = True
-                return 0
-            if not d0.get("count") or not d1.get("count") or d1["count"] > d0["count"] * 0.8:
+            if (contr, cat) not in totali:
+                d0, blk = api_get(q1.replace("&" + speciale[0], ""))
+                if blk or d0 is None:
+                    interrupted = True
+                    return 0
+                totali[contr, cat] = d0.get("count") or 0
+            if not d1.get("count") or d1["count"] > totali[contr, cat] * 0.8:
                 print(f"Filtro {speciale[0]} ignorato dal sito su {contr}/{cat}: non segno niente.", flush=True)
                 fatto()
                 return 0
@@ -840,13 +847,14 @@ def main():
                     print(f"{rname} ({rkey}) [{co}/{ca}]: +{n} nuovi annunci{fine()}", flush=True)
                 if interrupted:
                     break
-            # vendite con l'inquilino dentro, in tutte le categorie
-            for filtro, colonna, valore in RICERCHE_SPECIALI:
-                for ca in CATEGORIE_SPECIALI:
-                    if interrupted:
-                        continue
-                    n = scrape_node(rname, rkey, "sale", ca, "region", (filtro, colonna, valore))
-                    print(f"{rname} ({rkey}) [sale/{ca} {filtro}]: +{n} nuovi annunci{fine()}", flush=True)
+            # a reddito e tipo di proprietà
+            for filtro, colonna, valore, contratti, cats in RICERCHE_SPECIALI:
+                for co in contratti:
+                    for ca in cats:
+                        if interrupted:
+                            continue
+                        n = scrape_node(rname, rkey, co, ca, "region", (filtro, colonna, valore))
+                        print(f"{rname} ({rkey}) [{co}/{ca} {filtro}]: +{n} nuovi annunci{fine()}", flush=True)
             if interrupted:
                 break
 
