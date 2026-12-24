@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Giro rapido di una regione dal PC, con caricamento nella repo dei dati. Lo avvia prova_locale.bat.
-# Uso: REGIONE=Molise bash scripts/locale.sh   (dalla cartella del codice)
+# Giro rapido o completo di una regione dal PC, con caricamento nella repo dei dati. Lo avvia prova_locale.bat.
+# Uso: REGIONE=Molise GIRO=rapido bash scripts/locale.sh   (dalla cartella del codice; senza GIRO lo chiede)
 set -euo pipefail
 export PYTHONUTF8=1
 DATI=private_repo
@@ -38,18 +38,21 @@ salva() {   # $1 regione, $2 commit di partenza
       echo "NON CARICATO: nel frattempo $r è stata aggiornata da un giro su GitHub. Restano validi quei dati."
       return 0
     fi
-    # nel giro rapido nessun annuncio sparisce: se ne manca anche uno, la copia sul PC è incompleta
+    # privati e aste non spariscono mai (al massimo diventano "Rimosso"): se ne manca anche uno, la copia sul PC è
+    # incompleta. Le vecchie righe di agenzie invece il giro completo le toglie apposta.
     python - "$DATI/immobiliare/Annunci/$r" "immobiliare/Annunci/$r" <<'PY' || { echo "NON CARICATO: sul PC mancano annunci che ci sono nella repo."; rm -f "$SEGNO"; return 1; }
 import csv, glob, os, sys
-def ids(c):
-    out = set()
+def leggi(c):
+    out = {}
     for f in glob.glob(os.path.join(glob.escape(c), "**", "*.csv"), recursive=True):
         with open(f, encoding="utf-8-sig", newline="") as h:
-            out.update(r[0] for r in list(csv.reader(h, delimiter=";"))[1:] if r)
+            for r in csv.DictReader(h, delimiter=";"):
+                out[r["ID"]] = r.get("Inserzionista") == "Privato" or r.get("Contratto") in ("Asta", "auction")
     return out
-prima, dopo = ids(sys.argv[1]), ids(sys.argv[2])
-print(f"Annunci: {len(prima)} prima, {len(dopo)} adesso, {len(dopo - prima)} nuovi", flush=True)
-sys.exit(1 if prima - dopo else 0)
+prima, dopo = leggi(sys.argv[1]), leggi(sys.argv[2])
+persi = [k for k, da_tenere in prima.items() if k not in dopo and da_tenere]
+print(f"Annunci: {len(prima)} prima, {len(dopo)} adesso, {len(dopo.keys() - prima.keys())} nuovi", flush=True)
+sys.exit(1 if persi else 0)
 PY
     rm -rf "$DATI/immobiliare/Annunci/$r"
     if [ -d "immobiliare/Annunci/$r" ]; then cp -r "immobiliare/Annunci/$r" "$DATI/immobiliare/Annunci/" || return 1; fi
@@ -78,23 +81,37 @@ fi
 REGIONE=$(python -c 'import sys; sys.path.insert(0, "scripts"); from turno import REGIONI; n = sys.argv[1].strip().casefold(); print(next((r for r in REGIONI if r.casefold() == n), ""))' "${REGIONE:-Molise}" | tr -d '\r')
 [ -n "$REGIONE" ] || { echo "Regione non riconosciuta: scrivila per intero, ad esempio Friuli-Venezia Giulia."; exit 1; }
 
+if [ -z "${GIRO:-}" ]; then
+  echo; echo "R = rapido, solo annunci nuovi (circa un'ora)"
+  echo "C = completo, tutti gli annunci, prezzi, rimossi, tipo di proprietà (da qualche ora a più giorni)"
+  read -r -p "Quale giro? (Invio = rapido): " GIRO || true
+fi
+case "$(printf %s "${GIRO:-r}" | tr -d '\r ' | tr A-Z a-z)" in c*) GIRO=completo;; *) GIRO=rapido;; esac
+
 # prepara_motore.sh usa "gh" solo per scaricare il motore, che è pubblico: basta git
 gh() { git clone -q --depth 1 "https://github.com/$3" "$4"; }
 export -f gh
 rm -rf scraper_engine
 GITHUB_ENV=/dev/null bash scripts/prepara_motore.sh > .git/motore.log 2>&1 || { cat .git/motore.log; echo "ERRORE: motore non installato."; exit 1; }
 
-echo "Scarico gli ultimi dati di $REGIONE..."
-allinea
-rm -rf immobiliare; mkdir -p immobiliare/Annunci
-find "$DATI/immobiliare" -maxdepth 1 -type f -exec cp {} immobiliare/ \;
-if [ -d "$DATI/immobiliare/Annunci/$REGIONE" ]; then cp -r "$DATI/immobiliare/Annunci/$REGIONE" immobiliare/Annunci/; fi
-printf '%s\n%s\n' "$REGIONE" "$(d rev-parse HEAD)" > "$SEGNO"
+while :; do
+  echo "Scarico gli ultimi dati di $REGIONE..."
+  allinea
+  rm -rf immobiliare; mkdir -p immobiliare/Annunci
+  find "$DATI/immobiliare" -maxdepth 1 -type f -exec cp {} immobiliare/ \;
+  if [ -d "$DATI/immobiliare/Annunci/$REGIONE" ]; then cp -r "$DATI/immobiliare/Annunci/$REGIONE" immobiliare/Annunci/; fi
+  printf '%s\n%s\n' "$REGIONE" "$(d rev-parse HEAD)" > "$SEGNO"
 
-echo; echo "Avvio il giro rapido su: $REGIONE"
-esito=0
-TARGET_AREA="$REGIONE" MODALITA=rapido ${COMANDO_PROVA:-python -u scripts/aggiorna_annunci.py} || esito=$?
-echo; echo "Salvo i risultati..."
-salva "$REGIONE" "$(sed -n 2p "$SEGNO")"
-rm -f "$SEGNO"
-exit $esito
+  echo; echo "Avvio il giro $GIRO su: $REGIONE ($(date +%H:%M))"
+  esito=0
+  TARGET_AREA="$REGIONE" MODALITA="$GIRO" ${COMANDO_PROVA:-python -u scripts/aggiorna_annunci.py} || esito=$?
+  echo; echo "Salvo i risultati..."
+  salva "$REGIONE" "$(sed -n 2p "$SEGNO")"
+  rm -f "$SEGNO"
+  [ $esito = 0 ] || exit $esito
+  # il completo si ferma ogni 5 ore e un quarto per salvare: se non ha finito riparte da solo, tranne che in pausa
+  if [ "$GIRO" = rapido ] || [ ! -f "immobiliare/.stato_$REGIONE.txt" ]; then break; fi
+  pausa=$(python -c 'import sys; sys.path.insert(0, "scripts"); from pausa import *; print(motivo_pausa(testi_blocco("immobiliare")) or "")')
+  if [ -n "$pausa" ]; then echo "$pausa. Riapri il file più tardi: riprende da qui."; break; fi
+  echo "Non ha ancora finito: continuo da dov'era."
+done
