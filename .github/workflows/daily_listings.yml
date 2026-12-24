@@ -2,15 +2,11 @@ name: Aggiornamento Notturno Annunci Privati (Parallelo)
 
 on:
   schedule:
-    # un turno ogni 3 ore (UTC), 2-3 regioni per turno: le sceglie scripts/turno.py
+    # un turno ogni 6 ore (UTC), 5 regioni per turno: le sceglie scripts/turno.py
     - cron: '17 0 * * *'
-    - cron: '17 3 * * *'
     - cron: '17 6 * * *'
-    - cron: '17 9 * * *'
     - cron: '17 12 * * *'
-    - cron: '17 15 * * *'
     - cron: '17 18 * * *'
-    - cron: '17 21 * * *'
   workflow_dispatch:
     inputs:
       target_area:
@@ -50,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 5
       matrix:
         regione: ${{ fromJSON(needs.turno.outputs.regioni) }}
 
@@ -84,8 +80,6 @@ jobs:
           AREA_TEST: ${{ github.event.inputs.target_area }}
           REGIONE: ${{ matrix.regione }}
           MODALITA: ${{ github.event.inputs.modalita || 'auto' }}
-          # nei turni automatici ci si ferma prima che parta il turno dopo
-          DURATA_MAX_MIN: ${{ github.event_name == 'schedule' && '160' || '315' }}
         # I nomi (es. "Valle d'Aosta") passano solo da variabili d'ambiente tra virgolette:
         # scritti direttamente nello script, l'apostrofo spezza i comandi.
         run: |

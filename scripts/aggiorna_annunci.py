@@ -31,7 +31,7 @@ def categorie(contratto):
 
 OGGI = date.today().isoformat()
 START_TIME = time.time()
-MAX_RUNTIME_SEC = int(os.environ.get("DURATA_MAX_MIN") or 315) * 60
+MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60     # un job di GitHub dura al massimo 6 ore
 
 REGIONI = [
     ("Abruzzo", "Abruzzo"), ("Basilicata", "Basilicata"), ("Calabria", "Calabria"),
@@ -265,10 +265,11 @@ def api_get(path):
     global conn, req_count
     req_count += 1
     if req_count % 40 == 0:
-        print("Pausa naturale di 35 secondi ogni 40 pagine...", flush=True)
-        time.sleep(35)
+        print("Pausa di 2 minuti ogni 40 pagine...", flush=True)
+        time.sleep(120)
     else:
-        time.sleep(random.uniform(10.0, 18.0))
+        time.sleep(random.uniform(30.0, 60.0))      # si va piano: un giro completo può durare più giorni
+    conn = None     # dopo una pausa così lunga il motore ha già chiuso la connessione
     for tentativo in range(3):
         try:
             if conn is None:
