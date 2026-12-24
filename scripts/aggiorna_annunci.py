@@ -34,6 +34,9 @@ OGGI = date.today().isoformat()
 START_TIME = time.time()
 MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60     # un job di GitHub dura al massimo 6 ore
 
+# il giro completo va a pezzi: dopo queste richieste si ferma, salva e la volta dopo riprende dalla stessa pagina
+PAGINE_MAX = int(os.environ.get("PAGINE_MAX") or 0)     # 0 = senza limite
+
 REGIONI = [
     ("Abruzzo", "Abruzzo"), ("Basilicata", "Basilicata"), ("Calabria", "Calabria"),
     ("Campania", "Campania"), ("Emilia-Romagna", "Emilia-Romagna"), ("Friuli-Venezia Giulia", "Friuli-Venezia Giulia"),
@@ -270,11 +273,12 @@ def api_get(path):
     if req_count % 40 == 0:
         print("Pausa di 2 minuti ogni 40 pagine...", flush=True)
         time.sleep(120)
+    else:
+        time.sleep(random.uniform(30.0, 60.0))      # si va piano: un giro completo può durare più giorni
+    if req_count % 10 == 0:
         if blocco_altrove():
             print("Il sito ha rifiutato un'altra regione: mi fermo anch'io.", flush=True)
             return None, True
-    else:
-        time.sleep(random.uniform(30.0, 60.0))      # si va piano: un giro completo può durare più giorni
     conn = None     # dopo una pausa così lunga il motore ha già chiuso la connessione
     for tentativo in range(3):
         try:
@@ -699,6 +703,15 @@ def main():
     f_run = open(RUN_IDS_FILE, "a", encoding="utf-8") if completo else open(os.devnull, "w")
 
     interrupted = False
+    # "@ricerca|pagina|totale": pagina da cui riprendere una ricerca lasciata a metà
+    a_meta = {}
+    for riga in open(STATE_FILE, encoding="utf-8") if completo and os.path.exists(STATE_FILE) else []:
+        if riga.startswith("@"):
+            nodo, pag, tot = riga[1:].strip().rsplit("|", 2)
+            a_meta[nodo] = (int(pag), int(tot))
+
+    def basta():
+        return time.time() - START_TIME > MAX_RUNTIME_SEC or (PAGINE_MAX and req_count >= PAGINE_MAX)
 
     def fine():
         return " (interrotto, nessun'altra richiesta)" if interrupted else ""
@@ -710,7 +723,7 @@ def main():
         nonlocal interrupted
         if interrupted:         # dopo un blocco o un errore non si fanno altre richieste
             return 0
-        if time.time() - START_TIME > MAX_RUNTIME_SEC:
+        if basta():
             interrupted = True
             return 0
 
@@ -723,6 +736,47 @@ def main():
         if speciale:
             extra += "&" + speciale[0]
         q1 = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}{extra}&page=1"
+        privati = contr != "auction"
+
+        def fatto():
+            f_state.write(node_id + "\n")
+            f_state.flush()
+            done_nodes.add(node_id)
+
+        def leggi_pagine(da_pagina, tp, n_new):
+            nonlocal interrupted
+            for pg in range(da_pagina, min(tp, 80) + 1):
+                if basta():
+                    interrupted = True
+                    return n_new
+                qp = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}{extra}&page={pg}"
+                dp, blk = api_get(qp)
+                if blk:
+                    print("PAUSA ANTI-BOT: salvataggio progressi parziali e chiusura pulita.", flush=True)
+                    interrupted = True
+                    return n_new
+                if dp is None:
+                    print(f"ERRORE pagina {pg} di {node_id}: interrompo, il nodo si rifà al prossimo giro.", flush=True)
+                    interrupted = True
+                    return n_new
+                if dp.get("results"):
+                    n_new += save_results_grouped(dp["results"], run_ids, f_run, tag)
+                if privati and not ha_privati(dp.get("results")):
+                    break
+                f_state.write(f"@{node_id}|{pg + 1}|{tp}\n")
+                f_state.flush()
+                if pg % 5 == 0:
+                    print(f"  {time.strftime('%H:%M')} {contr}/{cat} {label}: pagina {pg} (al massimo {min(tp, 80)}), "
+                          f"{len(run_ids)} annunci visti nel giro, {n_new} nuovi", flush=True)
+
+            fatto()
+            return n_new
+
+        if node_id in a_meta:
+            # si rilegge anche l'ultima pagina vista: con gli annunci nuovi le pagine scorrono in avanti
+            pag, tp = a_meta[node_id]
+            return leggi_pagine(max(2, pag - 1), tp, 0)
+
         d1, blk = api_get(q1)
         if blk:
             print("PAUSA ANTI-BOT: salvataggio progressi parziali e chiusura pulita.", flush=True)
@@ -734,10 +788,6 @@ def main():
             print(f"ERRORE su {node_id}: interrompo per non segnare annunci come rimossi.", flush=True)
             interrupted = True
             return 0
-        def fatto():
-            f_state.write(node_id + "\n")
-            f_state.flush()
-            done_nodes.add(node_id)
 
         if speciale and level == "region" and d1.get("results"):
             # se il totale non cala, il sito sta ignorando il filtro: non si segna niente
@@ -753,7 +803,6 @@ def main():
                 return 0
 
         # private_only non toglie le agenzie: le mette dopo i privati. Prima pagina senza privati = finiti.
-        privati = contr != "auction"
         if not d1.get("results") or (privati and not ha_privati(d1["results"])):
             fatto()
             return 0
@@ -794,31 +843,7 @@ def main():
                 fatto()
                 return sub
 
-        n_new = save_results_grouped(d1["results"], run_ids, f_run, tag)
-        for pg in range(2, min(tp, 80) + 1):
-            if time.time() - START_TIME > MAX_RUNTIME_SEC:
-                interrupted = True
-                return n_new
-            qp = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}{extra}&page={pg}"
-            dp, blk = api_get(qp)
-            if blk:
-                print("PAUSA ANTI-BOT: salvataggio progressi parziali e chiusura pulita.", flush=True)
-                interrupted = True
-                return n_new
-            if dp is None:
-                print(f"ERRORE pagina {pg} di {node_id}: interrompo, il nodo si rifà al prossimo giro.", flush=True)
-                interrupted = True
-                return n_new
-            if dp.get("results"):
-                n_new += save_results_grouped(dp["results"], run_ids, f_run, tag)
-            if privati and not ha_privati(dp.get("results")):
-                break
-            if pg % 5 == 0:
-                print(f"  {time.strftime('%H:%M')} {contr}/{cat} {label}: pagina {pg} (al massimo {min(tp, 80)}), "
-                      f"{len(run_ids)} annunci visti nel giro, {n_new} nuovi", flush=True)
-
-        fatto()
-        return n_new
+        return leggi_pagine(2, tp, save_results_grouped(d1["results"], run_ids, f_run, tag))
 
     try:
         if match_reg:
@@ -835,7 +860,7 @@ def main():
             for rname, rkey in REGIONI:
                 giro_rapido(rname, rkey)
             return
-        if match_reg and not rapido_recente():
+        if match_reg and not PAGINE_MAX and not rapido_recente():      # a pezzi: il rapido lo fa l'altro giro
             if not giro_rapido(*REGIONI[0]):
                 return
             with open(RUN_IDS_FILE, encoding="utf-8") as f:     # quelli visti dal rapido contano anche per il completo

@@ -88,10 +88,10 @@ REGIONE=$(python -c 'import sys; sys.path.insert(0, "scripts"); from turno impor
 
 if [ -z "${GIRO:-}" ]; then
   echo; echo "R = rapido, solo annunci nuovi (circa mezz'ora)"
-  echo "C = completo, tutti gli annunci, prezzi, rimossi, tipo di proprietà (da qualche ora a più giorni)"
+  echo "C = completo, tutti gli annunci, prezzi, rimossi, tipo di proprietà a pezzi da 40 pagine (circa mezz'ora l'uno)"
   read -r -p "Quale giro? (Invio = rapido): " GIRO || true
 fi
-case "$(printf %s "${GIRO:-r}" | tr -d '\r ' | tr A-Z a-z)" in c*) GIRO=completo;; *) GIRO=rapido;; esac
+case "$(printf %s "${GIRO:-r}" | tr -d '\r ' | tr A-Z a-z)" in c*) GIRO=completo; PAGINE=40;; *) GIRO=rapido; PAGINE=;; esac
 
 # prepara_motore.sh usa "gh" solo per scaricare il motore, che è pubblico: basta git
 gh() { git clone -q --depth 1 "https://github.com/$3" "$4"; }
@@ -109,16 +109,16 @@ while :; do
 
   echo; echo "Avvio il giro $GIRO su: $REGIONE ($(date +%H:%M))"
   esito=0
-  TARGET_AREA="$REGIONE" MODALITA="$GIRO" ${COMANDO_PROVA:-python -u scripts/aggiorna_annunci.py} || esito=$?
+  TARGET_AREA="$REGIONE" MODALITA="$GIRO" PAGINE_MAX="$PAGINE" ${COMANDO_PROVA:-python -u scripts/aggiorna_annunci.py} || esito=$?
   echo; echo "Salvo i risultati..."
   salva "$REGIONE" "$(sed -n 2p "$SEGNO")"
   rm -f "$SEGNO"
   [ $esito = 0 ] || exit $esito
-  # il completo si ferma ogni 5 ore e un quarto per salvare: se non ha finito riparte da solo, tranne che in pausa
-  if [ "$GIRO" = rapido ] || [ ! -f "immobiliare/.stato_$REGIONE.txt" ]; then break; fi
-  pausa=$(python -c 'import sys; sys.path.insert(0, "scripts"); from pausa import *; print(motivo_pausa(testi_blocco("immobiliare")) or "")')
-  if [ -n "$pausa" ]; then echo "$pausa. Riapri il file più tardi: riprende da qui."; break; fi
-  echo "Non ha ancora finito: continuo da dov'era."
+  if [ "$GIRO" = completo ]; then
+    if [ -f "immobiliare/.stato_$REGIONE.txt" ]; then echo "Pezzo finito, $REGIONE non ancora: riapri il file più tardi, riprende da questa pagina."
+    else echo "$REGIONE: giro completo FINITO."; fi
+  fi
+  break
 done
 exit 0
 }

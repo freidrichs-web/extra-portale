@@ -1,18 +1,25 @@
 """Sceglie le regioni da fare e le scrive come output del workflow (regioni=[...]).
 Uso: python scripts/turno.py rapido|completo <cartella immobiliare>
   rapido:   tutte quelle senza un giro rapido nelle ultime 20 ore, dalla più vecchia (girano una alla volta)
-  completo: 2 regioni: prima i giri a metà, poi quelle mai finite, poi quella finita da più tempo
+  completo: 3 regioni, un pezzo ciascuna: prima quelle mai finite (nell'ordine di MAI_FINITE), poi i giri a metà,
+            poi quella finita da più tempo, se sono passati almeno 25 giorni
 REGIONE = una sola regione scelta a mano; OCCUPATE = regioni su cui sta lavorando il giro rapido (una per riga)."""
 import json
 import os
 import sys
+
+from datetime import date
 
 from pausa import leggi_ora, motivo_pausa, ore_da, testi_blocco
 
 REGIONI = ["Abruzzo", "Basilicata", "Calabria", "Campania", "Emilia-Romagna", "Friuli-Venezia Giulia", "Lazio",
            "Liguria", "Lombardia", "Marche", "Molise", "Piemonte", "Puglia", "Sardegna", "Sicilia", "Toscana",
            "Trentino-Alto Adige", "Umbria", "Valle d'Aosta", "Veneto"]
-REGIONI_COMPLETO = 2
+REGIONI_COMPLETO = 3
+GIORNI_TRA_COMPLETI = 25
+# le quasi finite, poi le piccole, poi le grandi (24/12/2026)
+MAI_FINITE = ["Lazio", "Lombardia", "Valle d'Aosta", "Trentino-Alto Adige", "Molise", "Sardegna", "Umbria", "Veneto",
+              "Toscana", "Piemonte", "Puglia", "Sicilia"]
 ORE_TRA_RAPIDI = 20
 
 
@@ -38,9 +45,17 @@ def scegli(modalita, base, occupate=()):
         return sorted(da_fare, key=lambda r: quando[r].isoformat() if quando[r] else "")
 
     def priorita(r):
-        ricerche_fatte = leggi(base, f".stato_{r}.txt").count("\n") - 1      # la prima riga è la versione
-        return (0 if ricerche_fatte > 0 else 1, leggi(base, f".completo_{r}.txt").strip())
-    return sorted((r for r in REGIONI if r not in occupate), key=priorita)[:REGIONI_COMPLETO]
+        finito = leggi(base, f".completo_{r}.txt").strip()
+        if not finito:
+            return (0, "", MAI_FINITE.index(r) if r in MAI_FINITE else 99)
+        if leggi(base, f".stato_{r}.txt").count("\n") > 1:      # la prima riga è la versione
+            return (1, finito, 0)
+        try:
+            giorni = (date.today() - date.fromisoformat(finito)).days
+        except ValueError:
+            giorni = 999
+        return (2, finito, 0) if giorni >= GIORNI_TRA_COMPLETI else None
+    return sorted((r for r in REGIONI if r not in occupate and priorita(r)), key=priorita)[:REGIONI_COMPLETO]
 
 
 if __name__ == "__main__":
