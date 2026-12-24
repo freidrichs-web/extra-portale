@@ -75,6 +75,19 @@ jobs:
         run: |
           bash scripts/prepara_motore.sh
 
+      - name: Cache browser Playwright
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-v1-${{ hashFiles('scraper_engine/requirements.txt') }}
+
+      - name: Installa Playwright e Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+
       - name: Esegui aggiornamento regione
         id: scrape
         env:
@@ -83,8 +96,6 @@ jobs:
           AREA_TEST: ${{ github.event.inputs.target_area }}
           REGIONE: ${{ matrix.regione }}
           MODALITA: ${{ github.event.inputs.modalita || 'auto' }}
-        # I nomi (es. "Valle d'Aosta") passano solo da variabili d'ambiente tra virgolette:
-        # scritti direttamente nello script, l'apostrofo spezza i comandi.
         run: |
           if [ -n "$AREA_TEST" ] && [ "$REGIONE" != "Abruzzo" ]; then
             echo "Test singolo attivo su $AREA_TEST: salto questo worker."
@@ -93,6 +104,17 @@ jobs:
           cp -r private_repo/immobiliare ./immobiliare
           python scripts/aggiorna_annunci.py
 
+      - name: Salva artefatti di debug Playwright (solo in caso di errore)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug-playwright-${{ github.event.inputs.target_area || matrix.regione }}
+          path: |
+            debug_*.png
+            debug_*.html
+          if-no-files-found: ignore
+          retention-days: 3
+
       - name: Prepara file da salvare (anche se cancellato)
         if: always() && steps.scrape.outcome != 'skipped'
         env:
@@ -100,7 +122,6 @@ jobs:
           REGIONE: ${{ matrix.regione }}
         run: |
           [ -d "./immobiliare" ] || exit 0
-          # stesso nome dei file di stato usato da aggiorna_annunci.py (safe_name)
           AREA="${AREA_TEST:-$REGIONE}"
           SUF=$(python3 -c 'import re,sys; s=sys.argv[1].strip() or "Altro"; print(re.sub(r"[\\/*?:\"<>|]","_",s) or "Altro")' "$AREA")
           if [ -z "$AREA_TEST" ]; then
@@ -110,10 +131,8 @@ jobs:
               cp -r "./immobiliare/Annunci/$REGIONE" "private_repo/immobiliare/Annunci/"
             fi
           else
-            # test: gira un solo job, quindi si può riportare tutta la cartella
             cp -a ./immobiliare/. private_repo/immobiliare/
           fi
-          # solo i file di stato di quest'area, non quelli (vecchi) delle altre regioni
           for f in ".stato_$SUF.txt" ".id_giro_$SUF.txt" ".completo_$SUF.txt"; do
             rm -f "private_repo/immobiliare/$f"
             [ -f "./immobiliare/$f" ] && cp -f "./immobiliare/$f" "private_repo/immobiliare/$f"
@@ -130,7 +149,6 @@ jobs:
           git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
           git add immobiliare/
-          # sicurezza: un job regionale può cancellare solo file della sua regione o i suoi file di stato
           if [ -z "$AREA_TEST" ]; then
             fuori=$(git diff --cached --name-only --diff-filter=D -z | tr '\0' '\n' \
               | grep -v -F "immobiliare/Annunci/$REGIONE/" | grep -v '^immobiliare/\.stato_' | grep -v '^immobiliare/\.id_giro_' | wc -l)
