@@ -1,0 +1,88 @@
+name: Annunci - giro completo
+
+# Tutti gli annunci, prezzi e rimossi: 2 regioni alla volta, di continuo. Un job di GitHub dura al massimo 6 ore,
+# quindi ci si ferma, si salva e il turno dopo riprende da lì.
+on:
+  schedule:
+    - cron: '17 0 * * *'
+    - cron: '17 6 * * *'
+    - cron: '17 12 * * *'
+    - cron: '17 18 * * *'
+  workflow_dispatch:
+    inputs:
+      regione:
+        description: 'Una sola regione, o lascia la scelta automatica'
+        type: choice
+        default: "scelta automatica"
+        options:
+          - "scelta automatica"
+          - "Abruzzo"
+          - "Basilicata"
+          - "Calabria"
+          - "Campania"
+          - "Emilia-Romagna"
+          - "Friuli-Venezia Giulia"
+          - "Lazio"
+          - "Liguria"
+          - "Lombardia"
+          - "Marche"
+          - "Molise"
+          - "Piemonte"
+          - "Puglia"
+          - "Sardegna"
+          - "Sicilia"
+          - "Toscana"
+          - "Trentino-Alto Adige"
+          - "Umbria"
+          - "Valle d'Aosta"
+          - "Veneto"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: annunci-completo
+  cancel-in-progress: false
+
+jobs:
+  turno:
+    runs-on: ubuntu-latest
+    outputs:
+      regioni: ${{ steps.scegli.outputs.regioni }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Legge solo i file di stato dei dati
+        uses: actions/checkout@v4
+        with:
+          repository: freidrichs-web/dati-extra-portale
+          token: ${{ secrets.EXTRA_TOKEN }}
+          path: private_repo
+          sparse-checkout: /immobiliare/.*
+          sparse-checkout-cone-mode: false
+      - id: scegli
+        env:
+          REGIONE: ${{ github.event.inputs.regione }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # regioni su cui sta lavorando adesso il giro rapido: il completo ne prende altre
+          OCCUPATE=$(for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily_listings.yml/runs?status=in_progress" --jq '.workflow_runs[].id'); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" --jq '.jobs[] | select(.status == "in_progress") | .name | split(" / ")[0]'
+          done)
+          export OCCUPATE
+          python3 scripts/turno.py completo private_repo/immobiliare >> "$GITHUB_OUTPUT"
+
+  regione:
+    needs: turno
+    if: needs.turno.outputs.regioni != '[]'
+    name: ${{ matrix.regione }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        regione: ${{ fromJSON(needs.turno.outputs.regioni) }}
+    uses: ./.github/workflows/raccolta_regione.yml
+    with:
+      regione: ${{ matrix.regione }}
+      modalita: completo
+    secrets: inherit

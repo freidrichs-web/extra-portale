@@ -1,0 +1,106 @@
+name: Raccolta di una regione (usato dai due giri)
+
+on:
+  workflow_call:
+    inputs:
+      regione: {required: true, type: string}
+      modalita: {required: true, type: string}   # rapido | completo
+
+jobs:
+  raccolta:
+    runs-on: ubuntu-latest
+    env:
+      # I nomi (es. "Valle d'Aosta") passano solo da variabili d'ambiente tra virgolette:
+      # scritti direttamente negli script, l'apostrofo spezza i comandi.
+      REGIONE: ${{ inputs.regione }}
+    steps:
+      - name: Il giro completo sta già lavorando su questa regione?
+        id: occupata
+        if: inputs.modalita == 'rapido'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/giro_completo.yml/runs?status=in_progress" --jq '.workflow_runs[].id'); do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?per_page=100" \
+                 --jq '.jobs[] | select(.status != "completed") | .name | split(" / ")[0]' | grep -qxF "$REGIONE"; then
+              echo "$REGIONE è in mano al giro completo, che ne fa anche il rapido: salto."
+              echo "si=1" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
+      - name: Checkout repository pubblica
+        if: steps.occupata.outputs.si != '1'
+        uses: actions/checkout@v4
+
+      - name: Checkout repository privata
+        if: steps.occupata.outputs.si != '1'
+        uses: actions/checkout@v4
+        with:
+          repository: freidrichs-web/dati-extra-portale
+          token: ${{ secrets.EXTRA_TOKEN }}
+          path: private_repo
+
+      - name: Setup Python
+        if: steps.occupata.outputs.si != '1'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Clona e installa motore scraper
+        if: steps.occupata.outputs.si != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/prepara_motore.sh
+
+      - name: Esegui aggiornamento regione
+        id: scrape
+        if: steps.occupata.outputs.si != '1'
+        env:
+          PROXY_ANNUNCI: ${{ secrets.PROXY_ANNUNCI }}
+          TARGET_AREA: ${{ inputs.regione }}
+          MODALITA: ${{ inputs.modalita }}
+        run: |
+          cp -r private_repo/immobiliare ./immobiliare
+          python scripts/aggiorna_annunci.py
+
+      - name: Prepara file da salvare (anche se cancellato)
+        if: always() && steps.scrape.outcome != 'skipped'
+        run: |
+          [ -d "./immobiliare" ] || exit 0
+          if [ -d "./immobiliare/Annunci/$REGIONE" ]; then
+            mkdir -p private_repo/immobiliare/Annunci
+            rm -rf "private_repo/immobiliare/Annunci/$REGIONE"
+            cp -r "./immobiliare/Annunci/$REGIONE" "private_repo/immobiliare/Annunci/"
+          fi
+          # solo i file di stato di questa regione
+          for t in stato id_giro completo rapido blocco; do
+            f=".${t}_$REGIONE.txt"
+            rm -f "private_repo/immobiliare/$f"
+            [ -f "./immobiliare/$f" ] && cp -f "./immobiliare/$f" "private_repo/immobiliare/$f"
+          done
+          true
+
+      - name: Salva e carica nella repository privata (anche se cancellato)
+        if: always() && steps.scrape.outcome != 'skipped'
+        working-directory: private_repo
+        run: |
+          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add immobiliare/
+          # sicurezza: un job può cancellare solo file della sua regione o i suoi file di stato
+          fuori=$(git diff --cached --name-only --diff-filter=D -z | tr '\0' '\n' \
+            | grep -v -F "immobiliare/Annunci/$REGIONE/" | grep -v '^immobiliare/\.stato_' | grep -v '^immobiliare/\.id_giro_' | wc -l)
+          if [ "$fuori" -gt 0 ]; then
+            echo "::error::$fuori file di altre regioni sarebbero cancellati: non salvo niente"
+            git diff --cached --name-only --diff-filter=D | grep -v -F "immobiliare/Annunci/$REGIONE/" | head -20
+            exit 1
+          fi
+          if git diff --staged --quiet; then exit 0; fi
+          git commit -q -m "Aggiornamento $REGIONE $(date +'%Y-%m-%d')"
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            git pull -q --rebase origin main && git push -q && exit 0
+            git rebase --abort 2>/dev/null || true
+            sleep $((RANDOM % 10 + 3))
+          done
+          echo "::error::non sono riuscito a salvare i dati di $REGIONE"
+          exit 1

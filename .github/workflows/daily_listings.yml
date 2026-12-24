@@ -1,29 +1,48 @@
-name: Aggiornamento Notturno Annunci Privati (Parallelo)
+name: Annunci - giro rapido
 
+# Annunci nuovi: tutte le regioni ogni giorno, una alla volta. Riparte ogni 6 ore solo per quelle rimaste indietro
+# (blocco del sito, errori): chi ha già il rapido nelle ultime 20 ore viene saltato.
 on:
   schedule:
-    # un turno ogni 6 ore (UTC), 5 regioni per turno: le sceglie scripts/turno.py
-    - cron: '17 0 * * *'
-    - cron: '17 6 * * *'
-    - cron: '17 12 * * *'
-    - cron: '17 18 * * *'
+    - cron: '47 4 * * *'
+    - cron: '47 10 * * *'
+    - cron: '47 16 * * *'
+    - cron: '47 22 * * *'
   workflow_dispatch:
     inputs:
-      target_area:
-        description: 'Area specifica per test (lascia vuoto per lanciare tutte e 20 le regioni in parallelo)'
-        required: false
-        default: ''
-        type: string
-      modalita:
-        description: 'auto = rapido ogni notte; completo la domenica, se è a metà o se la regione non ne ha mai finito uno'
-        required: false
-        default: 'auto'
+      regione:
+        description: 'Una sola regione, o lascia la scelta automatica'
         type: choice
-        options: [auto, rapido, completo]
+        default: "scelta automatica"
+        options:
+          - "scelta automatica"
+          - "Abruzzo"
+          - "Basilicata"
+          - "Calabria"
+          - "Campania"
+          - "Emilia-Romagna"
+          - "Friuli-Venezia Giulia"
+          - "Lazio"
+          - "Liguria"
+          - "Lombardia"
+          - "Marche"
+          - "Molise"
+          - "Piemonte"
+          - "Puglia"
+          - "Sardegna"
+          - "Sicilia"
+          - "Toscana"
+          - "Trentino-Alto Adige"
+          - "Umbria"
+          - "Valle d'Aosta"
+          - "Veneto"
 
-# una sola esecuzione alla volta: se un giro completo dura più di una notte, la successiva aspetta
+permissions:
+  contents: read
+  actions: read
+
 concurrency:
-  group: annunci
+  group: annunci-rapido
   cancel-in-progress: false
 
 jobs:
@@ -33,115 +52,32 @@ jobs:
       regioni: ${{ steps.scegli.outputs.regioni }}
     steps:
       - uses: actions/checkout@v4
-      - id: scegli
-        env:
-          CRON: ${{ github.event.schedule }}
-          AREA_TEST: ${{ github.event.inputs.target_area }}
-        run: python3 scripts/turno.py >> "$GITHUB_OUTPUT"
-
-  update-private-listings:
-    needs: turno
-    # in un test l'area scelta gira sul job Abruzzo (gli altri si chiudono subito): il nome lo dice
-    name: ${{ github.event.inputs.target_area != '' && (matrix.regione == 'Abruzzo' && format('Test {0}', github.event.inputs.target_area) || format('{0} (saltato, test)', matrix.regione)) || matrix.regione }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        regione: ${{ fromJSON(needs.turno.outputs.regioni) }}
-
-    steps:
-      - name: Checkout repository pubblica
-        uses: actions/checkout@v4
-
-      - name: Checkout repository privata
+      - name: Legge solo i file di stato dei dati
         uses: actions/checkout@v4
         with:
           repository: freidrichs-web/dati-extra-portale
           token: ${{ secrets.EXTRA_TOKEN }}
           path: private_repo
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Clona e installa motore scraper
+          sparse-checkout: /immobiliare/.*
+          sparse-checkout-cone-mode: false
+      - id: scegli
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGIONE: ${{ github.event.inputs.regione }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          bash scripts/prepara_motore.sh
+          python3 scripts/turno.py rapido private_repo/immobiliare >> "$GITHUB_OUTPUT"
 
-      - name: Esegui aggiornamento regione
-        id: scrape
-        env:
-          PROXY_ANNUNCI: ${{ secrets.PROXY_ANNUNCI }}
-          TARGET_AREA: ${{ github.event.inputs.target_area != '' && github.event.inputs.target_area || matrix.regione }}
-          AREA_TEST: ${{ github.event.inputs.target_area }}
-          REGIONE: ${{ matrix.regione }}
-          MODALITA: ${{ github.event.inputs.modalita || 'auto' }}
-        # I nomi (es. "Valle d'Aosta") passano solo da variabili d'ambiente tra virgolette:
-        # scritti direttamente nello script, l'apostrofo spezza i comandi.
-        run: |
-          if [ -n "$AREA_TEST" ] && [ "$REGIONE" != "Abruzzo" ]; then
-            echo "Test singolo attivo su $AREA_TEST: salto questo worker."
-            exit 0
-          fi
-          cp -r private_repo/immobiliare ./immobiliare
-          python scripts/aggiorna_annunci.py
-
-      - name: Prepara file da salvare (anche se cancellato)
-        if: always() && steps.scrape.outcome != 'skipped'
-        env:
-          AREA_TEST: ${{ github.event.inputs.target_area }}
-          REGIONE: ${{ matrix.regione }}
-        run: |
-          [ -d "./immobiliare" ] || exit 0
-          # stesso nome dei file di stato usato da aggiorna_annunci.py (safe_name)
-          AREA="${AREA_TEST:-$REGIONE}"
-          SUF=$(python3 -c 'import re,sys; s=sys.argv[1].strip() or "Altro"; print(re.sub(r"[\\/*?:\"<>|]","_",s) or "Altro")' "$AREA")
-          if [ -z "$AREA_TEST" ]; then
-            if [ -n "$REGIONE" ] && [ -d "./immobiliare/Annunci/$REGIONE" ]; then
-              mkdir -p private_repo/immobiliare/Annunci
-              rm -rf "private_repo/immobiliare/Annunci/$REGIONE"
-              cp -r "./immobiliare/Annunci/$REGIONE" "private_repo/immobiliare/Annunci/"
-            fi
-          else
-            # test: gira un solo job, quindi si può riportare tutta la cartella
-            cp -a ./immobiliare/. private_repo/immobiliare/
-          fi
-          # solo i file di stato di quest'area, non quelli (vecchi) delle altre regioni
-          # .blocco_: ora dell'ultimo rifiuto del sito, letta dai turni successivi
-          for f in ".stato_$SUF.txt" ".id_giro_$SUF.txt" ".completo_$SUF.txt" ".blocco_$SUF.txt"; do
-            rm -f "private_repo/immobiliare/$f"
-            [ -f "./immobiliare/$f" ] && cp -f "./immobiliare/$f" "private_repo/immobiliare/$f"
-          done
-          true
-
-      - name: Salva e carica nella repository privata (anche se cancellato)
-        if: always() && steps.scrape.outcome != 'skipped'
-        working-directory: private_repo
-        env:
-          AREA_TEST: ${{ github.event.inputs.target_area }}
-          REGIONE: ${{ matrix.regione }}
-        run: |
-          git config --local user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "github-actions[bot]"
-          git add immobiliare/
-          # sicurezza: un job regionale può cancellare solo file della sua regione o i suoi file di stato
-          if [ -z "$AREA_TEST" ]; then
-            fuori=$(git diff --cached --name-only --diff-filter=D -z | tr '\0' '\n' \
-              | grep -v -F "immobiliare/Annunci/$REGIONE/" | grep -v '^immobiliare/\.stato_' | grep -v '^immobiliare/\.id_giro_' | wc -l)
-            if [ "$fuori" -gt 0 ]; then
-              echo "::error::$fuori file di altre regioni sarebbero cancellati: non salvo niente"
-              git diff --cached --name-only --diff-filter=D | grep -v -F "immobiliare/Annunci/$REGIONE/" | head -20
-              exit 1
-            fi
-          fi
-          if ! git diff --staged --quiet; then
-            git commit -m "Aggiornamento ${AREA_TEST:-$REGIONE} $(date +'%Y-%m-%d')"
-            for i in 1 2 3 4 5 6 7 8 9 10; do
-              git pull --rebase origin main && git push && break
-              sleep $((RANDOM % 10 + 3))
-            done
-          fi
+  regione:
+    needs: turno
+    if: needs.turno.outputs.regioni != '[]'
+    name: ${{ matrix.regione }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        regione: ${{ fromJSON(needs.turno.outputs.regioni) }}
+    uses: ./.github/workflows/raccolta_regione.yml
+    with:
+      regione: ${{ matrix.regione }}
+      modalita: rapido
+    secrets: inherit

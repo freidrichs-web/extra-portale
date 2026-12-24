@@ -1,31 +1,57 @@
-"""Sceglie le regioni del turno e le scrive come output del workflow (regioni=[...]).
-
-Turno automatico (ogni 6 ore): 5 regioni, tutte e 20 in un giorno. L'ordine scorre di un posto al giorno,
-così non sono sempre le stesse a capitare dopo un blocco. A mano senza area: tutte; test: solo il job Abruzzo.
-"""
+"""Sceglie le regioni da fare e le scrive come output del workflow (regioni=[...]).
+Uso: python scripts/turno.py rapido|completo <cartella immobiliare>
+  rapido:   tutte quelle senza un giro rapido nelle ultime 20 ore, dalla più vecchia (girano una alla volta)
+  completo: 2 regioni: prima i giri a metà, poi quelle mai finite, poi quella finita da più tempo
+REGIONE = una sola regione scelta a mano; OCCUPATE = regioni su cui sta lavorando il giro rapido (una per riga)."""
 import json
 import os
-from datetime import datetime, timedelta, timezone
+import sys
+
+from pausa import leggi_ora, motivo_pausa, ore_da, testi_blocco
 
 REGIONI = ["Abruzzo", "Basilicata", "Calabria", "Campania", "Emilia-Romagna", "Friuli-Venezia Giulia", "Lazio",
            "Liguria", "Lombardia", "Marche", "Molise", "Piemonte", "Puglia", "Sardegna", "Sicilia", "Toscana",
            "Trentino-Alto Adige", "Umbria", "Valle d'Aosta", "Veneto"]
-TURNI = 4
+REGIONI_COMPLETO = 2
+ORE_TRA_RAPIDI = 20
 
 
-def regioni_del_turno(cron, adesso):
-    ora = int(cron.split()[1])
-    # GitHub può avviare in ritardo: il turno delle 18 partito dopo mezzanotte vale per il giorno prima
-    giorno = (adesso - timedelta(days=1) if adesso.hour < ora else adesso).date().toordinal()
-    return [r for i, r in enumerate(REGIONI) if (i + giorno) % len(REGIONI) % TURNI == ora // (24 // TURNI)]
+def leggi(base, nome):
+    try:
+        with open(os.path.join(base, nome), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def ultimo_rapido(base, r):
+    try:
+        return leggi_ora(json.loads(leggi(base, f".rapido_{r}.txt") or "{}").get("fatto"))
+    except ValueError:
+        return None
+
+
+def scegli(modalita, base, occupate=()):
+    if modalita == "rapido":
+        quando = {r: ultimo_rapido(base, r) for r in REGIONI}
+        da_fare = [r for r in REGIONI if quando[r] is None or ore_da(quando[r]) >= ORE_TRA_RAPIDI]
+        return sorted(da_fare, key=lambda r: quando[r].isoformat() if quando[r] else "")
+
+    def priorita(r):
+        ricerche_fatte = leggi(base, f".stato_{r}.txt").count("\n") - 1      # la prima riga è la versione
+        return (0 if ricerche_fatte > 0 else 1, leggi(base, f".completo_{r}.txt").strip())
+    return sorted((r for r in REGIONI if r not in occupate), key=priorita)[:REGIONI_COMPLETO]
 
 
 if __name__ == "__main__":
-    cron = os.environ.get("CRON", "").strip()
-    if os.environ.get("AREA_TEST", "").strip():
-        scelte = ["Abruzzo"]
-    elif cron:
-        scelte = regioni_del_turno(cron, datetime.now(timezone.utc))
+    modalita, base = sys.argv[1], sys.argv[2]
+    motivo = motivo_pausa(testi_blocco(base))
+    a_mano = os.environ.get("REGIONE", "").strip()
+    if motivo:
+        scelte = []
+    elif a_mano in REGIONI:
+        scelte = [a_mano]
     else:
-        scelte = REGIONI
+        scelte = scegli(modalita, base, os.environ.get("OCCUPATE", "").splitlines())
+    print(motivo or f"Regioni: {', '.join(scelte) or 'nessuna da fare'}", file=sys.stderr)
     print("regioni=" + json.dumps(scelte))
