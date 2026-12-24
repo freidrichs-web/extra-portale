@@ -2,6 +2,11 @@
 # Giro rapido o completo di una regione dal PC, con caricamento nella repo dei dati. Lo avvia prova_locale.bat.
 # Uso: REGIONE=Molise GIRO=rapido bash scripts/locale.sh   (dalla cartella del codice; senza GIRO lo chiede)
 set -euo pipefail
+{   # tra graffe: bash legge tutto il file prima di partire, così un aggiornamento durante il giro non lo disturba
+if curl -s -m 5 -o /dev/null http://127.0.0.1:8000/health; then
+  echo "C'è già un giro in corso in un'altra finestra: aspetta che finisca. Questa non fa niente."
+  exit 1
+fi
 export PYTHONUTF8=1
 DATI=private_repo
 SEGNO=immobiliare/.da_salvare        # regione e commit di partenza di un giro non ancora caricato
@@ -115,3 +120,5 @@ while :; do
   if [ -n "$pausa" ]; then echo "$pausa. Riapri il file più tardi: riprende da qui."; break; fi
   echo "Non ha ancora finito: continuo da dov'era."
 done
+exit 0
+}
