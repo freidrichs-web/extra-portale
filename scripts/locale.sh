@@ -11,8 +11,10 @@ if [ -n "$(find .git/pausa_in_corso -mmin -2 2>/dev/null)" ]; then
   echo "In un'altra finestra c'è un giro in pausa tra un pezzo e l'altro. Questa non fa niente."
   exit 1
 fi
-PAGINE_PEZZO=30                          # pagine di un pezzo del giro completo
-MINUTI_PAUSA=${MINUTI_PAUSA:-60}         # pausa tra un pezzo e l'altro
+a_caso() { echo $(( $1 + RANDOM % ($2 - $1 + 1) )); }
+# giro completo: pagine di un pezzo e secondi di pausa tra un pezzo e l'altro (minimo e massimo)
+PAGINE_DA=25; PAGINE_A=35
+PAUSA_DA=${PAUSA_DA:-120}; PAUSA_A=${PAUSA_A:-360}
 export PYTHONUTF8=1
 DATI=private_repo
 SEGNO=immobiliare/.da_salvare        # regione e commit di partenza di un giro non ancora caricato
@@ -94,10 +96,10 @@ REGIONE=$(python -c 'import sys; sys.path.insert(0, "scripts"); from turno impor
 
 if [ -z "${GIRO:-}" ]; then
   echo; echo "R = rapido, solo annunci nuovi (circa mezz'ora)"
-  echo "C = completo, tutti gli annunci, prezzi, rimossi, tipo di proprietà 30 pagine, un'ora di pausa, altre 30, finché ha finito"
+  echo "C = completo, tutti gli annunci, prezzi, rimossi, tipo di proprietà 25-35 pagine, 2-6 minuti di pausa, e così via finché ha finito"
   read -r -p "Quale giro? (Invio = rapido): " GIRO || true
 fi
-case "$(printf %s "${GIRO:-r}" | tr -d '\r ' | tr A-Z a-z)" in c*) GIRO=completo; PAGINE=$PAGINE_PEZZO;; *) GIRO=rapido; PAGINE=;; esac
+case "$(printf %s "${GIRO:-r}" | tr -d '\r ' | tr A-Z a-z)" in c*) GIRO=completo;; *) GIRO=rapido;; esac
 
 # prepara_motore.sh usa "gh" solo per scaricare il motore, che è pubblico: basta git
 gh() { git clone -q --depth 1 "https://github.com/$3" "$4"; }
@@ -114,7 +116,8 @@ while :; do
   printf '%s\n%s\n' "$REGIONE" "$(d rev-parse HEAD)" > "$SEGNO"
 
   echo; echo "Avvio il giro $GIRO su: $REGIONE ($(date +%H:%M))"
-  esito=0
+  esito=0; PAGINE=
+  if [ "$GIRO" = completo ]; then PAGINE=$(a_caso $PAGINE_DA $PAGINE_A); echo "Questo pezzo: $PAGINE pagine"; fi
   blocco_prima=$(cat "immobiliare/.blocco_$REGIONE.txt" 2>/dev/null || true)
   TARGET_AREA="$REGIONE" MODALITA="$GIRO" PAGINE_MAX="$PAGINE" ${COMANDO_PROVA:-python -u scripts/aggiorna_annunci.py} || esito=$?
   echo; echo "Salvo i risultati..."
@@ -126,8 +129,8 @@ while :; do
   if [ "$(cat "immobiliare/.blocco_$REGIONE.txt" 2>/dev/null)" != "$blocco_prima" ]; then
     echo "Il sito ha rifiutato: mi fermo qui. $REGIONE riprende da questo punto quando riapri il file."; break
   fi
-  riparte=$(( $(date +%s) + MINUTI_PAUSA * 60 ))
-  echo "Pezzo finito, $REGIONE non ancora. Pausa di $MINUTI_PAUSA minuti, poi continuo da solo: lascia aperta la finestra."
+  attesa=$(a_caso $PAUSA_DA $PAUSA_A); riparte=$(( $(date +%s) + attesa ))
+  echo "Pezzo finito, $REGIONE non ancora. Pausa di $(( (attesa + 30) / 60 )) minuti, poi continuo da solo: lascia aperta la finestra."
   echo "Se la chiudi non si perde niente."
   while [ "$(date +%s)" -lt $riparte ]; do touch .git/pausa_in_corso; sleep 20; done
   rm -f .git/pausa_in_corso
