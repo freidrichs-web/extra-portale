@@ -1,12 +1,14 @@
 import json
 import os
+import sys
 import threading
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 from playwright.sync_api import sync_playwright
 
 HOST = "127.0.0.1"
-PORT = 8000
+PORT = int(os.environ.get("BRIDGE_PORT", "8000"))
 BASE_URL = os.environ.get("PORTAL_BASE_URL", "https://www.immobiliare.it").rstrip("/")
 PROXY_URL = (
     os.environ.get("MOTORE_PROXY")
@@ -14,6 +16,10 @@ PROXY_URL = (
     or os.environ.get("PROXY_ANNUNCI")
     or ""
 ).strip() or None
+
+
+def log_err(msg):
+    print(f"[playwright_bridge] {msg}", file=sys.stderr, flush=True)
 
 
 def parse_proxy(raw):
@@ -34,9 +40,16 @@ class BridgeState:
         self.warmed_up = False
         self.pw = sync_playwright().start()
         headless = os.environ.get("PLAYWRIGHT_HEADLESS", "0") == "1"
-        kwargs = {"headless": headless}
+        kwargs = {
+            "headless": headless,
+            "args": [
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-blink-features=AutomationControlled",
+            ],
+        }
         proxy_cfg = parse_proxy(PROXY_URL)
-        print(f"[playwright_bridge] avvio headless={headless} proxy_configured={bool(proxy_cfg)}", flush=True)
+        log_err(f"avvio headless={headless} proxy_configured={bool(proxy_cfg)}")
         if proxy_cfg:
             kwargs["proxy"] = proxy_cfg
         self.browser = self.pw.chromium.launch(**kwargs)
@@ -91,7 +104,13 @@ class BridgeState:
     def fetch_via_browser(self, path_and_query, reset_warmup=False):
         with self.lock:
             if reset_warmup or not self.warmed_up:
-                w_status, w_data = self.warmup_home()
+                try:
+                    w_status, w_data = self.warmup_home()
+                except Exception as e:
+                    log_err(f"errore warmup_home: {e}")
+                    traceback.print_exc(file=sys.stderr)
+                    sys.stderr.flush()
+                    return 502, {"error": f"warmup failed: {e}"}
                 if w_status != 200:
                     return w_status, w_data
 
@@ -113,7 +132,11 @@ class BridgeState:
                     url,
                 )
             except Exception as e:
-                self._save_debug("debug_fetch_error", self.page.content())
+                log_err(f"errore fetch_via_browser: {e}")
+                try:
+                    self._save_debug("debug_fetch_error", self.page.content())
+                except Exception:
+                    pass
                 return 502, {"error": f"request failed: {e}"}
 
             status = int(result.get("status") or 502)
@@ -140,6 +163,7 @@ class BridgeState:
 
 
 STATE = None
+STATE_ERROR = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -154,14 +178,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            if STATE is None:
-                self._send(503, {"error": "starting"})
+            if STATE_ERROR is not None:
+                self._send(500, {"status": "error", "error": STATE_ERROR})
                 return
-            w_code, w_data = STATE.fetch_via_browser("/api/v1/locations/autocomplete?query=Roma&limit=1")
-            if w_code == 200:
-                self._send(200, {"status": "ok"})
-            else:
-                self._send(w_code if w_code in (400, 403, 404, 429, 503) else 502, w_data)
+            if STATE is None:
+                self._send(503, {"status": "starting"})
+                return
+            self._send(200, {"status": "ok"})
+            return
+
+        if STATE_ERROR is not None:
+            self._send(500, {"error": STATE_ERROR})
+            return
+        if STATE is None:
+            self._send(503, {"error": "starting"})
             return
 
         if parsed.path in ("/locations/autocomplete", "/properties/search"):
@@ -187,15 +217,36 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+def _init_state_bg():
+    global STATE, STATE_ERROR
+    try:
+        STATE = BridgeState()
+        log_err("BridgeState pronto")
+    except Exception as e:
+        STATE_ERROR = str(e)
+        log_err(f"errore inizializzazione BridgeState: {e}")
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+
+
 def main():
-    global STATE
-    STATE = BridgeState()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
+    t = threading.Thread(target=_init_state_bg, daemon=True)
+    t.start()
+    log_err(f"server in ascolto su http://{HOST}:{PORT}")
     try:
         server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    except Exception as e:
+        log_err(f"errore server: {e}")
+        traceback.print_exc(file=sys.stderr)
+        sys.stderr.flush()
+        os._exit(1)
     finally:
         server.shutdown()
-        STATE.close()
+        if STATE is not None:
+            STATE.close()
 
 
 if __name__ == "__main__":
