@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 from playwright.sync_api import sync_playwright
@@ -7,7 +8,12 @@ from playwright.sync_api import sync_playwright
 HOST = "127.0.0.1"
 PORT = 8000
 BASE_URL = os.environ.get("PORTAL_BASE_URL", "https://www.immobiliare.it").rstrip("/")
-PROXY_URL = (os.environ.get("MOTORE_PROXY") or os.environ.get("IMMOBILIARE_IT_PROXY") or "").strip() or None
+PROXY_URL = (
+    os.environ.get("MOTORE_PROXY")
+    or os.environ.get("IMMOBILIARE_IT_PROXY")
+    or os.environ.get("PROXY_ANNUNCI")
+    or ""
+).strip() or None
 
 
 def parse_proxy(raw):
@@ -24,10 +30,13 @@ def parse_proxy(raw):
 
 class BridgeState:
     def __init__(self):
+        self.lock = threading.Lock()
+        self.warmed_up = False
         self.pw = sync_playwright().start()
         headless = os.environ.get("PLAYWRIGHT_HEADLESS", "0") == "1"
         kwargs = {"headless": headless}
         proxy_cfg = parse_proxy(PROXY_URL)
+        print(f"[playwright_bridge] avvio headless={headless} proxy_configured={bool(proxy_cfg)}", flush=True)
         if proxy_cfg:
             kwargs["proxy"] = proxy_cfg
         self.browser = self.pw.chromium.launch(**kwargs)
@@ -38,25 +47,85 @@ class BridgeState:
         )
         self.page = self.context.new_page()
 
-    def get_json_via_browser(self, path_and_query):
-        url = f"{BASE_URL}{path_and_query}"
-        resp = self.page.goto(url, wait_until="domcontentloaded", timeout=45000)
+    def _is_blocked_html(self, status, html):
+        lower = (html or "").lower()
+        return status in (403, 429, 503) or "datadome" in lower or "captcha" in lower
+
+    def _save_debug(self, prefix, html):
+        try:
+            self.page.screenshot(path=f"{prefix}.png")
+        except Exception:
+            pass
+        try:
+            with open(f"{prefix}.html", "w", encoding="utf-8") as f:
+                f.write(html or "")
+        except Exception:
+            pass
+
+    def warmup_home(self):
+        """Visita prima la home per inizializzare cookie/sessione e chiudere eventuali banner."""
+        resp = self.page.goto(f"{BASE_URL}/", wait_until="domcontentloaded", timeout=45000)
         status = resp.status if resp else 502
         html = self.page.content()
-        lower = html.lower()
-        if status in (403, 429, 503) or "datadome" in lower or "captcha" in lower:
+        if self._is_blocked_html(status, html):
+            self._save_debug("debug_warmup_blocked", html)
+            return status, {"error": f"blocked on warmup (HTTP {status})"}
+
+        for selector in (
+            "button:has-text(\"Accetta\")",
+            "button:has-text(\"Accetta tutto\")",
+            "button:has-text(\"Accept all\")",
+            "#didomi-notice-agree-button",
+        ):
             try:
-                self.page.screenshot(path="debug_blocked.png")
-                with open("debug_blocked.html", "w", encoding="utf-8") as f:
-                    f.write(html)
+                loc = self.page.locator(selector).first
+                if loc.is_visible(timeout=1200):
+                    loc.click(timeout=2000)
+                    break
             except Exception:
                 pass
-            return status, {"error": "blocked / anti-bot"}
-        txt = self.page.evaluate("() => document.body ? document.body.innerText : ''")
-        try:
-            return status, json.loads(txt)
-        except Exception:
-            return status, {"results": [], "total_pages": 1, "raw_status": status}
+
+        self.warmed_up = True
+        return 200, {"status": "ok"}
+
+    def fetch_via_browser(self, path_and_query, reset_warmup=False):
+        with self.lock:
+            if reset_warmup or not self.warmed_up:
+                w_status, w_data = self.warmup_home()
+                if w_status != 200:
+                    return w_status, w_data
+
+            url = f"{BASE_URL}{path_and_query}"
+            try:
+                result = self.page.evaluate(
+                    """async (targetUrl) => {
+                        const res = await fetch(targetUrl, {
+                            method: "GET",
+                            credentials: "include",
+                            headers: {
+                                "Accept": "application/json, text/plain, */*",
+                                "X-Requested-With": "XMLHttpRequest"
+                            }
+                        });
+                        const text = await res.text();
+                        return { status: res.status, text };
+                    }""",
+                    url,
+                )
+            except Exception as e:
+                self._save_debug("debug_fetch_error", self.page.content())
+                return 502, {"error": f"request failed: {e}"}
+
+            status = int(result.get("status") or 502)
+            text = result.get("text") or ""
+            if self._is_blocked_html(status, text):
+                self._save_debug("debug_fetch_blocked", text or self.page.content())
+                return status, {"error": f"blocked / anti-bot (HTTP {status})"}
+
+            try:
+                return status, json.loads(text)
+            except Exception:
+                return status, {"results": [], "total_pages": 1, "raw_status": status}
 
     def close(self):
         for obj in (self.context, self.browser):
@@ -85,24 +154,33 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
-            self._send(200, {"status": "ok"})
+            if STATE is None:
+                self._send(503, {"error": "starting"})
+                return
+            w_code, w_data = STATE.fetch_via_browser("/api/v1/locations/autocomplete?query=Roma&limit=1")
+            if w_code == 200:
+                self._send(200, {"status": "ok"})
+            else:
+                self._send(w_code if w_code in (400, 403, 404, 429, 503) else 502, w_data)
             return
+
         if parsed.path in ("/locations/autocomplete", "/properties/search"):
             qs = parse_qs(parsed.query)
             if parsed.path == "/locations/autocomplete":
                 q = quote((qs.get("query") or [""])[0])
                 lim = (qs.get("limit") or ["20"])[0]
-                code, data = STATE.get_json_via_browser(f"/api/v1/locations/autocomplete?query={q}&limit={lim}")
+                code, data = STATE.fetch_via_browser(f"/api/v1/locations/autocomplete?query={q}&limit={lim}")
             else:
                 loc = quote((qs.get("location") or [""])[0])
                 contract = quote((qs.get("contract") or ["sale"])[0])
                 category = quote((qs.get("category") or ["residential"])[0])
                 page = (qs.get("page") or ["1"])[0]
-                code, data = STATE.get_json_via_browser(
+                code, data = STATE.fetch_via_browser(
                     f"/search-list/?location={loc}&contract={contract}&category={category}&page={page}"
                 )
             self._send(code if code in (200, 400, 403, 404, 429, 503) else 502, data)
             return
+
         self._send(404, {"error": "not found"})
 
     def log_message(self, *args):
