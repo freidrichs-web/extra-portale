@@ -96,7 +96,7 @@ req_count = 0
 # Con il secret PROXY_ANNUNCI impostato si usa solo quello.
 import proxy_it
 
-SERVER_SCRIPT = os.path.join(BASE_DIR, "scraper_engine", "run.py")
+SERVER_SCRIPT = os.path.join(BASE_DIR, "scripts", "playwright_bridge.py")
 PROXY_FISSO = (os.environ.get("PROXY_ANNUNCI") or "").strip() or None
 VAR_PROXY = os.environ.get("MOTORE_VAR_PROXY") or "MOTORE_PROXY"     # variabile da cui il motore legge il proxy
 MAX_PROXY_ALL_AVVIO = 20      # proxy da provare prima di passare alla lettura diretta
