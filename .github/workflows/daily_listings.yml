@@ -108,14 +108,15 @@ jobs:
           cp -r private_repo/immobiliare ./immobiliare
           xvfb-run -a --server-args="-screen 0 1280x720x24" python scripts/aggiorna_annunci.py
 
-      - name: Salva artefatti di debug Playwright (solo in caso di errore)
-        if: failure()
+      - name: Salva artefatti di debug Playwright
+        if: always() && steps.scrape.outcome != 'skipped'
         uses: actions/upload-artifact@v4
         with:
           name: debug-playwright-${{ github.event.inputs.target_area || matrix.regione }}
           path: |
             debug_*.png
             debug_*.html
+            bridge_debug.log
           if-no-files-found: ignore
           retention-days: 3
 
