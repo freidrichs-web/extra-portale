@@ -3,7 +3,7 @@ import os
 from datetime import datetime, timezone
 
 FERMO_FINO = datetime(2026, 12, 25, 10, 40, tzinfo=timezone.utc)     # 25/12 alle 11:40 in Italia; vale solo su GitHub
-ORE_PAUSA_BLOCCO = 6      # dopo un rifiuto, in qualunque regione, si fermano tutte per queste ore
+ORE_PAUSA_BLOCCO = 0      # dopo un rifiuto, in qualunque regione, si fermano tutte per queste ore
 
 
 def leggi_ora(testo):
