@@ -7,6 +7,12 @@ if curl -s -m 5 -o /dev/null http://127.0.0.1:8000/health; then
   echo "C'è già un giro in corso in un'altra finestra: aspetta che finisca. Questa non fa niente."
   exit 1
 fi
+if [ -n "$(find .git/pausa_in_corso -mmin -2 2>/dev/null)" ]; then
+  echo "In un'altra finestra c'è un giro in pausa tra un pezzo e l'altro. Questa non fa niente."
+  exit 1
+fi
+PAGINE_PEZZO=30                          # pagine di un pezzo del giro completo
+MINUTI_PAUSA=${MINUTI_PAUSA:-60}         # pausa tra un pezzo e l'altro
 export PYTHONUTF8=1
 DATI=private_repo
 SEGNO=immobiliare/.da_salvare        # regione e commit di partenza di un giro non ancora caricato
@@ -88,10 +94,10 @@ REGIONE=$(python -c 'import sys; sys.path.insert(0, "scripts"); from turno impor
 
 if [ -z "${GIRO:-}" ]; then
   echo; echo "R = rapido, solo annunci nuovi (circa mezz'ora)"
-  echo "C = completo, tutti gli annunci, prezzi, rimossi, tipo di proprietà a pezzi da 40 pagine (circa mezz'ora l'uno)"
+  echo "C = completo, tutti gli annunci, prezzi, rimossi, tipo di proprietà 30 pagine, un'ora di pausa, altre 30, finché ha finito"
   read -r -p "Quale giro? (Invio = rapido): " GIRO || true
 fi
-case "$(printf %s "${GIRO:-r}" | tr -d '\r ' | tr A-Z a-z)" in c*) GIRO=completo; PAGINE=40;; *) GIRO=rapido; PAGINE=;; esac
+case "$(printf %s "${GIRO:-r}" | tr -d '\r ' | tr A-Z a-z)" in c*) GIRO=completo; PAGINE=$PAGINE_PEZZO;; *) GIRO=rapido; PAGINE=;; esac
 
 # prepara_motore.sh usa "gh" solo per scaricare il motore, che è pubblico: basta git
 gh() { git clone -q --depth 1 "https://github.com/$3" "$4"; }
@@ -109,16 +115,22 @@ while :; do
 
   echo; echo "Avvio il giro $GIRO su: $REGIONE ($(date +%H:%M))"
   esito=0
+  blocco_prima=$(cat "immobiliare/.blocco_$REGIONE.txt" 2>/dev/null || true)
   TARGET_AREA="$REGIONE" MODALITA="$GIRO" PAGINE_MAX="$PAGINE" ${COMANDO_PROVA:-python -u scripts/aggiorna_annunci.py} || esito=$?
   echo; echo "Salvo i risultati..."
   salva "$REGIONE" "$(sed -n 2p "$SEGNO")"
   rm -f "$SEGNO"
   [ $esito = 0 ] || exit $esito
-  if [ "$GIRO" = completo ]; then
-    if [ -f "immobiliare/.stato_$REGIONE.txt" ]; then echo "Pezzo finito, $REGIONE non ancora: riapri il file più tardi, riprende da questa pagina."
-    else echo "$REGIONE: giro completo FINITO."; fi
+  [ "$GIRO" = completo ] || break
+  if [ ! -f "immobiliare/.stato_$REGIONE.txt" ]; then echo "$REGIONE: giro completo FINITO."; break; fi
+  if [ "$(cat "immobiliare/.blocco_$REGIONE.txt" 2>/dev/null)" != "$blocco_prima" ]; then
+    echo "Il sito ha rifiutato: mi fermo qui. $REGIONE riprende da questo punto quando riapri il file."; break
   fi
-  break
+  riparte=$(( $(date +%s) + MINUTI_PAUSA * 60 ))
+  echo "Pezzo finito, $REGIONE non ancora. Pausa di $MINUTI_PAUSA minuti, poi continuo da solo: lascia aperta la finestra."
+  echo "Se la chiudi non si perde niente."
+  while [ "$(date +%s)" -lt $riparte ]; do touch .git/pausa_in_corso; sleep 20; done
+  rm -f .git/pausa_in_corso
 done
 exit 0
 }

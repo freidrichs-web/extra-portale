@@ -1,6 +1,6 @@
 name: Annunci - giro completo
 
-# Tutti gli annunci, prezzi e rimossi, a pezzi: due volte al giorno, 3 regioni, 40 pagine ciascuna. Di fila per ore il
+# Tutti gli annunci, prezzi e rimossi, a pezzi: due volte al giorno, 3 regioni, 30 pagine ciascuna. Di fila per ore il
 # sito blocca (24/12/2026). Ogni pezzo riprende dalla pagina a cui era arrivato il precedente.
 on:
   schedule:
