@@ -56,6 +56,7 @@ STATE_FILE = os.path.join(DATA_DIR, f".stato{SUFFIX}.txt")
 RUN_IDS_FILE = os.path.join(DATA_DIR, f".id_giro{SUFFIX}.txt")
 COMPLETO_FILE = os.path.join(DATA_DIR, f".completo{SUFFIX}.txt")   # data dell'ultimo giro completo finito
 RAPIDO_FILE = os.path.join(DATA_DIR, f".rapido{SUFFIX}.txt")       # ultimo giro rapido e categorie rimaste a metà
+MIRATO_FILE = os.path.join(DATA_DIR, f".mirato{SUFFIX}.txt")       # avanzamento del giro mirato; ultima riga "FATTO|data"
 # prima riga del file di stato: un giro iniziato con regole diverse (es. agenzie comprese) si ricomincia
 VERSIONE_GIRO = "#v2-solo-privati"
 
@@ -679,7 +680,11 @@ def main():
         print(f"{motivo}: nessuna richiesta.", flush=True)
         return
     completo = MODALITA != "rapido"
-    print(f"Modalità: {'completo' if completo else 'rapido'}", flush=True)
+    # mirato: del completo fa solo le ricerche in più (a reddito, tipo di proprietà), senza rileggere gli annunci né
+    # segnare i rimossi. Ha un avanzamento suo e non tocca quello del completo.
+    mirato = MODALITA == "mirato"
+    stato = MIRATO_FILE if mirato else STATE_FILE
+    print(f"Modalità: {'mirato' if mirato else 'completo' if completo else 'rapido'}", flush=True)
     if not completo and rapido_recente():
         print("Giro rapido già fatto nelle ultime ore.", flush=True)
         return
@@ -689,23 +694,27 @@ def main():
     def province_della_regione(regione):
         return sorted(p for p in cities_by_prov if stessa_regione(REGIONE_DI.get(p), regione))
 
-    if completo and not giro_in_corso():
+    if mirato and not os.path.exists(stato):
+        with open(stato, "w", encoding="utf-8") as f:
+            f.write(VERSIONE_GIRO + "\n")
+    elif completo and not mirato and not giro_in_corso():
         for f in (STATE_FILE, RUN_IDS_FILE):
             if os.path.exists(f):
                 os.remove(f)
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             f.write(VERSIONE_GIRO + "\n")
-    done_nodes = set(l.strip() for l in open(STATE_FILE, encoding="utf-8")) if completo and os.path.exists(STATE_FILE) else set()
+    done_nodes = set(l.strip() for l in open(stato, encoding="utf-8")) if completo and os.path.exists(stato) else set()
     # nel rapido i file di stato del giro completo non si aprono (né si creano)
-    f_state = open(STATE_FILE, "a", encoding="utf-8") if completo else open(os.devnull, "w")
+    f_state = open(stato, "a", encoding="utf-8") if completo else open(os.devnull, "w")
 
-    run_ids = set(l.strip() for l in open(RUN_IDS_FILE, encoding="utf-8")) if completo and os.path.exists(RUN_IDS_FILE) else set()
-    f_run = open(RUN_IDS_FILE, "a", encoding="utf-8") if completo else open(os.devnull, "w")
+    con_ids = completo and not mirato
+    run_ids = set(l.strip() for l in open(RUN_IDS_FILE, encoding="utf-8")) if con_ids and os.path.exists(RUN_IDS_FILE) else set()
+    f_run = open(RUN_IDS_FILE, "a", encoding="utf-8") if con_ids else open(os.devnull, "w")
 
     interrupted = False
     # "@ricerca|pagina|totale": pagina da cui riprendere una ricerca lasciata a metà
     a_meta = {}
-    for riga in open(STATE_FILE, encoding="utf-8") if completo and os.path.exists(STATE_FILE) else []:
+    for riga in open(stato, encoding="utf-8") if completo and os.path.exists(stato) else []:
         if riga.startswith("@"):
             nodo, pag, tot = riga[1:].strip().rsplit("|", 2)
             a_meta[nodo] = (int(pag), int(tot))
@@ -863,14 +872,14 @@ def main():
             for rname, rkey in REGIONI:
                 giro_rapido(rname, rkey)
             return
-        if match_reg and not PAGINE_MAX and not rapido_recente():      # a pezzi: il rapido lo fa l'altro giro
+        if match_reg and not mirato and not PAGINE_MAX and not rapido_recente():      # a pezzi: il rapido lo fa l'altro giro
             if not giro_rapido(*REGIONI[0]):
                 return
             with open(RUN_IDS_FILE, encoding="utf-8") as f:     # quelli visti dal rapido contano anche per il completo
                 run_ids.update(l.strip() for l in f)
         print(f"Avvio aggiornamento annunci privati su {REGIONI} (già visti nel ciclo: {len(run_ids)})...", flush=True)
         for rname, rkey in REGIONI:
-            for co in CONTRATTI:
+            for co in CONTRATTI if not mirato else ():
                 for ca in CATEGORIE:
                     if interrupted:
                         break
@@ -880,6 +889,8 @@ def main():
                     break
             # a reddito e tipo di proprietà
             for filtro, colonna, valore, contratti, cats in RICERCHE_SPECIALI:
+                if mirato and colonna == "A_reddito" and os.path.exists(COMPLETO_FILE):
+                    continue        # regioni con il completo finito prima del 24/12/2026: "a reddito" c'è già
                 for co in (c for c in contratti if c in CONTRATTI):
                     for ca in cats:
                         if interrupted:
@@ -889,8 +900,13 @@ def main():
             if interrupted:
                 break
 
+        if mirato and not interrupted:
+            f_state.write(f"FATTO|{OGGI}\n")
+            print("GIRO MIRATO TERMINATO!", flush=True)
         f_state.close()
         f_run.close()
+        if mirato:
+            return
 
         if not interrupted and (not TARGET_AREA or match_reg):
             rimossi = tolti = 0

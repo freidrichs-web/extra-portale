@@ -47,7 +47,7 @@ salva() {   # $1 regione, $2 commit di partenza
   local r="$1" base="$2" i t f
   for i in 1 2 3 4 5; do
     allinea || { echo "NON CARICATO: GitHub non risponde. Riapri il file e ci riprova."; return 1; }
-    if ! d diff --quiet "$base" origin/main -- "immobiliare/Annunci/$r" "immobiliare/.rapido_$r.txt" "immobiliare/.stato_$r.txt" "immobiliare/.completo_$r.txt"; then
+    if ! d diff --quiet "$base" origin/main -- "immobiliare/Annunci/$r" "immobiliare/.rapido_$r.txt" "immobiliare/.stato_$r.txt" "immobiliare/.completo_$r.txt" "immobiliare/.mirato_$r.txt"; then
       echo "NON CARICATO: nel frattempo $r è stata aggiornata da un giro su GitHub. Restano validi quei dati."
       return 0
     fi
@@ -69,7 +69,7 @@ sys.exit(1 if persi else 0)
 PY
     rm -rf "$DATI/immobiliare/Annunci/$r"
     if [ -d "immobiliare/Annunci/$r" ]; then cp -r "immobiliare/Annunci/$r" "$DATI/immobiliare/Annunci/" || return 1; fi
-    for t in stato id_giro completo rapido blocco; do
+    for t in stato id_giro completo rapido mirato blocco; do
       f=".${t}_$r.txt"
       rm -f "$DATI/immobiliare/$f"
       if [ -f "immobiliare/$f" ]; then tr -d '\r' < "immobiliare/$f" > "$DATI/immobiliare/$f"; fi
@@ -97,9 +97,10 @@ REGIONE=$(python -c 'import sys; sys.path.insert(0, "scripts"); from turno impor
 if [ -z "${GIRO:-}" ]; then
   echo; echo "R = rapido, solo annunci nuovi (circa mezz'ora)"
   echo "C = completo, tutti gli annunci, prezzi, rimossi, tipo di proprietà 25-35 pagine, 2-6 minuti di pausa, e così via finché ha finito"
+  echo "M = mirato, solo tipo di proprietà e a reddito dove mancano: comincia da $REGIONE se le serve, poi passa da solo alle altre"
   read -r -p "Quale giro? (Invio = rapido): " GIRO || true
 fi
-case "$(printf %s "${GIRO:-r}" | tr -d '\r ' | tr A-Z a-z)" in c*) GIRO=completo;; *) GIRO=rapido;; esac
+case "$(printf %s "${GIRO:-r}" | tr -d '\r ' | tr A-Z a-z)" in c*) GIRO=completo;; m*) GIRO=mirato;; *) GIRO=rapido;; esac
 
 # prepara_motore.sh usa "gh" solo per scaricare il motore, che è pubblico: basta git
 gh() { git clone -q --depth 1 "https://github.com/$3" "$4"; }
@@ -107,9 +108,16 @@ export -f gh
 rm -rf scraper_engine
 GITHUB_ENV=/dev/null bash scripts/prepara_motore.sh > .git/motore.log 2>&1 || { cat .git/motore.log; echo "ERRORE: motore non installato."; exit 1; }
 
+prossima_mirata() { python -c 'import sys; sys.path.insert(0, "scripts"); from turno import da_fare_mirato; r = da_fare_mirato("private_repo/immobiliare", sys.argv[1]); print(r[0] if r else ""); print(len(r), file=sys.stderr)' "$1" 2>.git/quante | tr -d '\r'; }
+
 while :; do
-  echo "Scarico gli ultimi dati di $REGIONE..."
   allinea
+  if [ "$GIRO" = mirato ]; then
+    REGIONE=$(prossima_mirata "$REGIONE")
+    if [ -z "$REGIONE" ]; then echo "Giro mirato FINITO: nessuna regione da fare."; break; fi
+    echo; echo "Regioni ancora da fare: $(tr -d '\r' < .git/quante)"
+  fi
+  echo "Scarico gli ultimi dati di $REGIONE..."
   rm -rf immobiliare; mkdir -p immobiliare/Annunci
   find "$DATI/immobiliare" -maxdepth 1 -type f -exec cp {} immobiliare/ \;
   if [ -d "$DATI/immobiliare/Annunci/$REGIONE" ]; then cp -r "$DATI/immobiliare/Annunci/$REGIONE" immobiliare/Annunci/; fi
@@ -117,20 +125,21 @@ while :; do
 
   echo; echo "Avvio il giro $GIRO su: $REGIONE ($(date +%H:%M))"
   esito=0; PAGINE=
-  if [ "$GIRO" = completo ]; then PAGINE=$(a_caso $PAGINE_DA $PAGINE_A); echo "Questo pezzo: $PAGINE pagine"; fi
+  if [ "$GIRO" != rapido ]; then PAGINE=$(a_caso $PAGINE_DA $PAGINE_A); echo "Questo pezzo: $PAGINE pagine"; fi
   blocco_prima=$(cat "immobiliare/.blocco_$REGIONE.txt" 2>/dev/null || true)
   TARGET_AREA="$REGIONE" MODALITA="$GIRO" PAGINE_MAX="$PAGINE" ${COMANDO_PROVA:-python -u scripts/aggiorna_annunci.py} || esito=$?
   echo; echo "Salvo i risultati..."
   salva "$REGIONE" "$(sed -n 2p "$SEGNO")"
   rm -f "$SEGNO"
   [ $esito = 0 ] || exit $esito
-  [ "$GIRO" = completo ] || break
-  if [ ! -f "immobiliare/.stato_$REGIONE.txt" ]; then echo "$REGIONE: giro completo FINITO."; break; fi
+  [ "$GIRO" != rapido ] || break
+  if [ "$GIRO" = completo ] && [ ! -f "immobiliare/.stato_$REGIONE.txt" ]; then echo "$REGIONE: giro completo FINITO."; break; fi
   if [ "$(cat "immobiliare/.blocco_$REGIONE.txt" 2>/dev/null)" != "$blocco_prima" ]; then
     echo "Il sito ha rifiutato: mi fermo qui. $REGIONE riprende da questo punto quando riapri il file."; break
   fi
   attesa=$(a_caso $PAUSA_DA $PAUSA_A); riparte=$(( $(date +%s) + attesa ))
-  echo "Pezzo finito, $REGIONE non ancora. Pausa di $(( (attesa + 30) / 60 )) minuti, poi continuo da solo: lascia aperta la finestra."
+  finita="non ancora"; if grep -q '^FATTO|' "immobiliare/.mirato_$REGIONE.txt" 2>/dev/null && [ "$GIRO" = mirato ]; then finita="FINITA"; fi
+  echo "Pezzo finito, $REGIONE $finita. Pausa di $(( (attesa + 30) / 60 )) minuti, poi continuo da solo: lascia aperta la finestra."
   echo "Se la chiudi non si perde niente."
   while [ "$(date +%s)" -lt $riparte ]; do touch .git/pausa_in_corso; sleep 20; done
   rm -f .git/pausa_in_corso

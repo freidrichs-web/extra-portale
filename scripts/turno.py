@@ -22,6 +22,17 @@ MAI_FINITE = ["Lazio", "Lombardia", "Valle d'Aosta", "Trentino-Alto Adige", "Mol
               "Toscana", "Piemonte", "Puglia", "Sicilia"]
 ORE_TRA_RAPIDI = 20
 
+# regioni senza il tipo di proprietà (le ultime 6 anche senza "a reddito"): prima quelle che farebbe il completo su GitHub
+MIRATO = ["Umbria", "Veneto", "Toscana", "Friuli-Venezia Giulia", "Basilicata", "Marche", "Liguria", "Abruzzo", "Calabria",
+          "Emilia-Romagna", "Campania", "Piemonte", "Puglia", "Sicilia"]
+
+
+def da_fare_mirato(base, prima=""):
+    """Quelle a cui manca ancora, a partire da `prima` se è tra loro. Un completo finito dopo il 24/12/2026 basta."""
+    r = [x for x in MIRATO if "FATTO|" not in leggi(base, f".mirato_{x}.txt")
+         and leggi(base, f".completo_{x}.txt").strip() <= "2026-12-24"]
+    return sorted(r, key=lambda x: x != prima)
+
 
 def leggi(base, nome):
     try:
