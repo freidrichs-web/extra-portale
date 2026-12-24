@@ -17,14 +17,12 @@ on:
         type: choice
         options: [auto, rapido, completo]
 
-# una sola esecuzione alla volta: se un giro completo dura più di una notte, la successiva aspetta
 concurrency:
   group: annunci
   cancel-in-progress: false
 
 jobs:
   update-private-listings:
-    # in un test l'area scelta gira sul job Abruzzo (gli altri si chiudono subito): il nome lo dice
     name: ${{ github.event.inputs.target_area != '' && (matrix.regione == 'Abruzzo' && format('Test {0}', github.event.inputs.target_area) || format('{0} (saltato, test)', matrix.regione)) || matrix.regione }}
     runs-on: ubuntu-latest
     strategy:
@@ -69,6 +67,11 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Installa xvfb per Chromium headed
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb
+
       - name: Clona e installa motore scraper
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -80,15 +83,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-chromium-v1-${{ hashFiles('scraper_engine/requirements.txt') }}
+          key: playwright-${{ runner.os }}-chromium-headed-v1
 
       - name: Installa Playwright e Chromium
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: |
-          python -m pip install playwright
+          python -m pip install -q playwright
           python -m playwright install --with-deps chromium
 
-      - name: Esegui aggiornamento regione
+      - name: Esegui aggiornamento regione (Playwright headed)
         id: scrape
         env:
           PROXY_ANNUNCI: ${{ secrets.PROXY_ANNUNCI }}
@@ -96,13 +99,14 @@ jobs:
           AREA_TEST: ${{ github.event.inputs.target_area }}
           REGIONE: ${{ matrix.regione }}
           MODALITA: ${{ github.event.inputs.modalita || 'auto' }}
+          PLAYWRIGHT_HEADLESS: "0"
         run: |
           if [ -n "$AREA_TEST" ] && [ "$REGIONE" != "Abruzzo" ]; then
             echo "Test singolo attivo su $AREA_TEST: salto questo worker."
             exit 0
           fi
           cp -r private_repo/immobiliare ./immobiliare
-          python scripts/aggiorna_annunci.py
+          xvfb-run -a --server-args="-screen 0 1280x720x24" python scripts/aggiorna_annunci.py
 
       - name: Salva artefatti di debug Playwright (solo in caso di errore)
         if: failure()
@@ -165,3 +169,147 @@ jobs:
               sleep $((RANDOM % 10 + 3))
             done
           fi
+```[cite: 4]
+
+### 2. `scripts/prepara_motore.sh`
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+CONF="${1:-private_repo/config/motore.txt}"
+val() { sed -n "s/^$1=//p" "$CONF" | tr -d '\r'; }
+while IFS= read -r v; do [ -n "$v" ] && echo "::add-mask::$v"; done < <(val nascondi)
+REPO=$(val repo | head -1)
+[ -n "$REPO" ] || { echo "::error::repo mancante in $CONF"; exit 1; }
+gh repo clone "$REPO" scraper_engine -- --quiet --depth 1
+pip install -q -r scraper_engine/requirements.txt requests playwright
+if [ ! -d "$HOME/.cache/ms-playwright" ]; then
+  python -m playwright install --with-deps chromium
+fi
+echo "MOTORE_VAR_PROXY=$(val var_proxy | head -1)" >> "$GITHUB_ENV"
+```[cite: 3]
+
+### 3. `scripts/playwright_bridge.py` (bridge locale su `127.0.0.1:8000` in headed)
+```python
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs, quote
+from playwright.sync_api import sync_playwright
+
+HOST = "127.0.0.1"
+PORT = 8000
+BASE_URL = os.environ.get("PORTAL_BASE_URL", "https://www.immobiliare.it").rstrip("/")
+PROXY_URL = (os.environ.get("MOTORE_PROXY") or os.environ.get("IMMOBILIARE_IT_PROXY") or "").strip() or None
+
+
+def parse_proxy(raw):
+    if not raw:
+        return None
+    p = urlparse(raw if "://" in raw else f"http://{raw}")
+    cfg = {"server": f"{p.scheme}://{p.hostname}:{p.port}" if p.port else f"{p.scheme}://{p.hostname}"}
+    if p.username:
+        cfg["username"] = p.username
+    if p.password:
+        cfg["password"] = p.password
+    return cfg
+
+
+class BridgeState:
+    def __init__(self):
+        self.pw = sync_playwright().start()
+        kwargs = {"headless": False}
+        proxy_cfg = parse_proxy(PROXY_URL)
+        if proxy_cfg:
+            kwargs["proxy"] = proxy_cfg
+        self.browser = self.pw.chromium.launch(**kwargs)
+        self.context = self.browser.new_context(
+            locale="it-IT",
+            timezone_id="Europe/Rome",
+            viewport={"width": 1280, "height": 720},
+        )
+        self.page = self.context.new_page()
+
+    def get_json_via_browser(self, path_and_query):
+        url = f"{BASE_URL}{path_and_query}"
+        resp = self.page.goto(url, wait_until="domcontentloaded", timeout=45000)
+        status = resp.status if resp else 502
+        html = self.page.content()
+        lower = html.lower()
+        if status in (403, 429, 503) or "datadome" in lower or "captcha" in lower:
+            try:
+                self.page.screenshot(path="debug_blocked.png")
+                with open("debug_blocked.html", "w", encoding="utf-8") as f:
+                    f.write(html)
+            except Exception:
+                pass
+            return status, {"error": "blocked / anti-bot"}
+        txt = self.page.evaluate("() => document.body ? document.body.innerText : ''")
+        try:
+            return status, json.loads(txt)
+        except Exception:
+            return status, {"results": [], "total_pages": 1, "raw_status": status}
+
+    def close(self):
+        for obj in (self.context, self.browser):
+            try:
+                obj.close()
+            except Exception:
+                pass
+        try:
+            self.pw.stop()
+        except Exception:
+            pass
+
+
+STATE = None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, code, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path == "/health":
+            self._send(200, {"status": "ok"})
+            return
+        if parsed.path in ("/locations/autocomplete", "/properties/search"):
+            qs = parse_qs(parsed.query)
+            if parsed.path == "/locations/autocomplete":
+                q = quote((qs.get("query") or [""])[0])
+                lim = (qs.get("limit") or ["20"])[0]
+                code, data = STATE.get_json_via_browser(f"/api/v1/locations/autocomplete?query={q}&limit={lim}")
+            else:
+                loc = quote((qs.get("location") or [""])[0])
+                contract = quote((qs.get("contract") or ["sale"])[0])
+                category = quote((qs.get("category") or ["residential"])[0])
+                page = (qs.get("page") or ["1"])[0]
+                code, data = STATE.get_json_via_browser(
+                    f"/search-list/?location={loc}&contract={contract}&category={category}&page={page}"
+                )
+            self._send(code if code in (200, 400, 403, 404, 429, 503) else 502, data)
+            return
+        self._send(404, {"error": "not found"})
+
+    def log_message(self, *args):
+        return
+
+
+def main():
+    global STATE
+    STATE = BridgeState()
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    try:
+        server.serve_forever()
+    finally:
+        server.shutdown()
+        STATE.close()
+
+
+if __name__ == "__main__":
+    main()
