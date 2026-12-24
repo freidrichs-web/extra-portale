@@ -363,7 +363,7 @@ _LETTERE = {"venti": 20, "trenta": 30, "quaranta": 40, "cinquanta": 50, "sessant
             "ottanta": 80, "novanta": 90, "duemila": 2000}
 _NO_UNITA = r"(?!\d|\s*(?:€|euro|m2|mq|m²|sqm|metri))"
 _QUANDO = (r"(?:(?:anni|decennio)\s+(?P<lett>" + "|".join(_LETTERE) + r")\b"
-           r"|anni\s*['’‘`]?\s*(?P<dec>[12]\d\d0|\d0)(?:['’]?s)?" + _NO_UNITA +
+           r"|\banni\s*['’‘`]?\s*(?P<dec>[12]\d\d0|\d0)(?:['’]?s)?" + _NO_UNITA +
            r"|(?P<ing>[12]\d\d0)['’]?s\b|(?:the|['’‘])\s*(?P<ing2>\d0)['’]?s\b"
            r"|(?P<anno>[12]\d{3})(?!['’]?s\b)" + _NO_UNITA + ")")
 _RX_COSTR = re.compile(r"\b(?:costruit\w+|edificat\w+|anno\s+(?:di\s+)?costruzione|costruzione|risalent\w+|built|constructed|"
@@ -377,8 +377,10 @@ _RX_EDIFICIO_ING = re.compile(r"\b(?P<ing>1[5-9]\d0|20[012]0)['’]?s\s+(?:\w+\s
 _ALTRO = re.compile(r"ristruttur|rinnov|renovat|refurbish|restructur|costru|built|construct", re.I)
 
 def anni_da_testo(it):
-    """(costruzione, ristrutturazione) se scritti nel titolo o nella descrizione, altrimenti vuoti."""
-    t = " ".join(str(it.get(k) or "") for k in ("title", "caption", "description"))
+    """(costruzione, ristrutturazione) se scritti nella descrizione, altrimenti vuoti. Il titolo non si legge:
+    contiene la via ("via San Giovanni 80"). NB: nei risultati di ricerca i privati non hanno la descrizione,
+    quindi qui restano vuoti; servono solo se un giorno si aprono le schede."""
+    t = str(it.get("description") or "")
     oggi = date.today().year
     def valore(m, ristr):
         g = m.groupdict()
@@ -508,6 +510,12 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
 #             8 giorni; altrimenti rapido. "rapido" scelto a mano vale solo se un completo è già stato finito.
 MODALITA = (os.environ.get("MODALITA") or "auto").strip().lower()
 PAGINE_SENZA_NOVITA = 2      # nel rapido ci si ferma dopo 2 pagine di fila senza novità
+
+def manca_da(ultimo_avvistamento, giorni):
+    try:
+        return (date.today() - date.fromisoformat(ultimo_avvistamento)).days >= giorni
+    except ValueError:
+        return True
 
 def giro_in_corso():
     """True se c'è un giro completo a metà iniziato con le regole attuali."""
@@ -795,6 +803,10 @@ def main():
                             continue
                     for r in rows[1:]:
                         if len(r) > 25 and r[0] not in run_ids and r[25] == "Attivo":
+                            # aste: l'elenco del sito cambia ordine durante la lettura e qualcuna sfugge a un
+                            # giro; si segna rimossa solo se manca da almeno 8 giorni (due giri settimanali)
+                            if r[1] in ("Asta", "auction") and not manca_da(r[27] if len(r) > 27 else "", 8):
+                                continue
                             r[25] = f"Rimosso ({OGGI})"
                             rimossi += 1
                             changed = True
