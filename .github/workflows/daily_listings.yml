@@ -2,7 +2,15 @@ name: Aggiornamento Notturno Annunci Privati (Parallelo)
 
 on:
   schedule:
-    - cron: '0 1 * * *' # Ogni notte alle 01:00 UTC
+    # un turno ogni 3 ore (UTC), 2-3 regioni per turno: le sceglie scripts/turno.py
+    - cron: '17 0 * * *'
+    - cron: '17 3 * * *'
+    - cron: '17 6 * * *'
+    - cron: '17 9 * * *'
+    - cron: '17 12 * * *'
+    - cron: '17 15 * * *'
+    - cron: '17 18 * * *'
+    - cron: '17 21 * * *'
   workflow_dispatch:
     inputs:
       target_area:
@@ -23,7 +31,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  turno:
+    runs-on: ubuntu-latest
+    outputs:
+      regioni: ${{ steps.scegli.outputs.regioni }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: scegli
+        env:
+          CRON: ${{ github.event.schedule }}
+          AREA_TEST: ${{ github.event.inputs.target_area }}
+        run: python3 scripts/turno.py >> "$GITHUB_OUTPUT"
+
   update-private-listings:
+    needs: turno
     # in un test l'area scelta gira sul job Abruzzo (gli altri si chiudono subito): il nome lo dice
     name: ${{ github.event.inputs.target_area != '' && (matrix.regione == 'Abruzzo' && format('Test {0}', github.event.inputs.target_area) || format('{0} (saltato, test)', matrix.regione)) || matrix.regione }}
     runs-on: ubuntu-latest
@@ -31,27 +52,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        regione:
-          - Abruzzo
-          - Basilicata
-          - Calabria
-          - Campania
-          - Emilia-Romagna
-          - Friuli-Venezia Giulia
-          - Lazio
-          - Liguria
-          - Lombardia
-          - Marche
-          - Molise
-          - Piemonte
-          - Puglia
-          - Sardegna
-          - Sicilia
-          - Toscana
-          - Trentino-Alto Adige
-          - Umbria
-          - Valle d'Aosta
-          - Veneto
+        regione: ${{ fromJSON(needs.turno.outputs.regioni) }}
 
     steps:
       - name: Checkout repository pubblica
@@ -83,6 +84,8 @@ jobs:
           AREA_TEST: ${{ github.event.inputs.target_area }}
           REGIONE: ${{ matrix.regione }}
           MODALITA: ${{ github.event.inputs.modalita || 'auto' }}
+          # nei turni automatici ci si ferma prima che parta il turno dopo
+          DURATA_MAX_MIN: ${{ github.event_name == 'schedule' && '160' || '315' }}
         # I nomi (es. "Valle d'Aosta") passano solo da variabili d'ambiente tra virgolette:
         # scritti direttamente nello script, l'apostrofo spezza i comandi.
         run: |
@@ -114,7 +117,8 @@ jobs:
             cp -a ./immobiliare/. private_repo/immobiliare/
           fi
           # solo i file di stato di quest'area, non quelli (vecchi) delle altre regioni
-          for f in ".stato_$SUF.txt" ".id_giro_$SUF.txt" ".completo_$SUF.txt"; do
+          # .blocco_: ora dell'ultimo rifiuto del sito, letta dai turni successivi
+          for f in ".stato_$SUF.txt" ".id_giro_$SUF.txt" ".completo_$SUF.txt" ".blocco_$SUF.txt"; do
             rm -f "private_repo/immobiliare/$f"
             [ -f "./immobiliare/$f" ] && cp -f "./immobiliare/$f" "private_repo/immobiliare/$f"
           done

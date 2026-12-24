@@ -9,7 +9,7 @@ import sys
 import time
 import unicodedata
 import urllib.parse
-from datetime import date
+from datetime import date, datetime, timezone
 
 from traduzioni import traduci_riga
 from aggiorna_mensile import REGIONE_DI   # provincia -> regione
@@ -31,7 +31,7 @@ def categorie(contratto):
 
 OGGI = date.today().isoformat()
 START_TIME = time.time()
-MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60
+MAX_RUNTIME_SEC = int(os.environ.get("DURATA_MAX_MIN") or 315) * 60
 
 REGIONI = [
     ("Abruzzo", "Abruzzo"), ("Basilicata", "Basilicata"), ("Calabria", "Calabria"),
@@ -106,6 +106,27 @@ proxy_in_uso = None
 cambi_proxy = 0
 
 
+ORE_PAUSA_BLOCCO = 6          # dopo un rifiuto del sito nessuna regione fa richieste per queste ore
+
+
+def segna_blocco():
+    with open(os.path.join(DATA_DIR, f".blocco{SUFFIX}.txt"), "w", encoding="utf-8") as f:
+        f.write(datetime.now(timezone.utc).isoformat(timespec="seconds") + "\n")
+
+
+def ore_dal_blocco():
+    """Ore dall'ultimo rifiuto del sito, in qualunque regione (None = mai)."""
+    ultimi = []
+    for fn in os.listdir(DATA_DIR):
+        if fn.startswith(".blocco") and fn.endswith(".txt"):
+            try:
+                with open(os.path.join(DATA_DIR, fn), encoding="utf-8") as f:
+                    ultimi.append(datetime.fromisoformat(f.read().strip()))
+            except (OSError, ValueError):
+                pass
+    return (datetime.now(timezone.utc) - max(ultimi)).total_seconds() / 3600 if ultimi else None
+
+
 def _chiedi(path, timeout=60):
     c = http.client.HTTPConnection("127.0.0.1", 8000, timeout=timeout)
     c.request("GET", path)
@@ -174,6 +195,7 @@ def _scegli_proxy(max_proxy):
             print(f"Uso il proxy {p}", flush=True)
             return True
         if _rifiuto(st, d):
+            segna_blocco()
             print(f"Il sito rifiuta anche tramite proxy ({str(d)[:120]}): non provo altri proxy.", flush=True)
             proxy_it.scarta(p)
             return False
@@ -200,6 +222,7 @@ def start_api_server():
         print("Server API pronto (connessione diretta)!", flush=True)
         return
     if _rifiuto(st, d):
+        segna_blocco()
         print(f"Il sito rifiuta le richieste ({str(d)[:120]}): nessun aggiornamento, si riprova al prossimo giro.", flush=True)
         _ferma_motore()
         sys.exit(0)
@@ -243,7 +266,7 @@ def api_get(path):
         print("Pausa naturale di 35 secondi ogni 40 pagine...", flush=True)
         time.sleep(35)
     else:
-        time.sleep(random.uniform(5.0, 9.0))
+        time.sleep(random.uniform(10.0, 18.0))
     for tentativo in range(3):
         try:
             if conn is None:
@@ -260,6 +283,7 @@ def api_get(path):
                 # si salta come una ricerca vuota (non è un errore di rete né un blocco)
                 return {"results": [], "richiesta_non_valida": True}, False
             if _rifiuto(resp.status, data):
+                segna_blocco()
                 return None, True
             # errore di rete del motore (proxy spento, timeout): si cambia proxy e si riprova
             if resp.status == 502 and _cambia_proxy():
@@ -610,6 +634,10 @@ def giro_rapido(rname, rkey):
 
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
+    ore = ore_dal_blocco()
+    if ore is not None and ore < ORE_PAUSA_BLOCCO:
+        print(f"Il sito ha rifiutato le richieste {ore:.1f} ore fa: turno saltato, si riprova dopo {ORE_PAUSA_BLOCCO} ore.", flush=True)
+        return
     modalita = scegli_modalita()
     print(f"Modalità: {modalita}", flush=True)
     start_api_server()
