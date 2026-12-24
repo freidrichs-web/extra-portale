@@ -19,6 +19,16 @@ PROXY_URL = (
 
 LOG_PATH = os.environ.get("BRIDGE_LOG_PATH", "bridge_debug.log")
 
+CHROMIUM_ARGS = [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--no-zygote",
+    "--disable-features=IsolateOrigins,site-per-process",
+    "--disable-blink-features=AutomationControlled",
+]
+
 
 class TeeStream:
     def __init__(self, primary, log_file):
@@ -77,15 +87,18 @@ class BridgeState:
     def __init__(self):
         self.lock = threading.Lock()
         self.warmed_up = False
+        self.pw = None
+        self.browser = None
+        self.context = None
+        self.page = None
+        self._launch_browser()
+
+    def _launch_browser(self):
         self.pw = sync_playwright().start()
         headless = os.environ.get("PLAYWRIGHT_HEADLESS", "0") == "1"
         kwargs = {
             "headless": headless,
-            "args": [
-                "--no-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-blink-features=AutomationControlled",
-            ],
+            "args": list(CHROMIUM_ARGS),
         }
         proxy_cfg = parse_proxy(PROXY_URL)
         log_err(f"avvio headless={headless} proxy_configured={bool(proxy_cfg)}")
@@ -98,6 +111,26 @@ class BridgeState:
             viewport={"width": 1280, "height": 720},
         )
         self.page = self.context.new_page()
+        self.warmed_up = False
+
+    def _is_connection_closed_error(self, err):
+        msg = str(err or "").lower()
+        return any(
+            token in msg
+            for token in (
+                "connection closed",
+                "target page, context or browser has been closed",
+                "browser has been closed",
+                "target closed",
+                "broken pipe",
+                "econnreset",
+            )
+        )
+
+    def _reset_browser(self):
+        log_err("reset browser dopo disconnessione Playwright")
+        self.close()
+        self._launch_browser()
 
     def _is_blocked_html(self, status, html):
         lower = (html or "").lower()
@@ -105,7 +138,8 @@ class BridgeState:
 
     def _save_debug(self, prefix, html):
         try:
-            self.page.screenshot(path=f"{prefix}.png")
+            if self.page and not self.page.is_closed():
+                self.page.screenshot(path=f"{prefix}.png")
         except Exception:
             pass
         try:
@@ -115,7 +149,7 @@ class BridgeState:
             pass
 
     def warmup_home(self):
-        resp = self.page.goto(f"{BASE_URL}/", wait_until="domcontentloaded", timeout=45000)
+        resp = self.page.goto(f"{BASE_URL}/", wait_until="domcontentloaded", timeout=60000)
         status = resp.status if resp else 502
         html = self.page.content()
         if self._is_blocked_html(status, html):
@@ -139,65 +173,80 @@ class BridgeState:
         self.warmed_up = True
         return 200, {"status": "ok"}
 
+    def _run_fetch_once(self, path_and_query, reset_warmup=False):
+        if reset_warmup or not self.warmed_up:
+            w_status, w_data = self.warmup_home()
+            if w_status != 200:
+                return w_status, w_data
+
+        url = f"{BASE_URL}{path_and_query}"
+        result = self.page.evaluate(
+            """async (targetUrl) => {
+                const res = await fetch(targetUrl, {
+                    method: "GET",
+                    credentials: "include",
+                    headers: {
+                        "Accept": "application/json, text/plain, */*",
+                        "X-Requested-With": "XMLHttpRequest"
+                    }
+                });
+                const text = await res.text();
+                return { status: res.status, text };
+            }""",
+            url,
+        )
+
+        status = int(result.get("status") or 502)
+        text = result.get("text") or ""
+        if self._is_blocked_html(status, text):
+            self._save_debug("debug_fetch_blocked", text or self.page.content())
+            return status, {"error": f"blocked / anti-bot (HTTP {status})"}
+
+        try:
+            return status, json.loads(text)
+        except Exception:
+            return status, {"results": [], "total_pages": 1, "raw_status": status}
+
     def fetch_via_browser(self, path_and_query, reset_warmup=False):
         with self.lock:
-            if reset_warmup or not self.warmed_up:
+            for attempt in range(2):
                 try:
-                    w_status, w_data = self.warmup_home()
+                    return self._run_fetch_once(path_and_query, reset_warmup=reset_warmup)
                 except Exception as e:
-                    log_err(f"errore warmup_home: {e}")
+                    log_err(f"errore fetch_via_browser (tentativo {attempt + 1}/2): {e}")
                     traceback.print_exc(file=sys.stderr)
                     sys.stderr.flush()
-                    return 502, {"error": f"warmup failed: {e}"}
-                if w_status != 200:
-                    return w_status, w_data
-
-            url = f"{BASE_URL}{path_and_query}"
-            try:
-                result = self.page.evaluate(
-                    """async (targetUrl) => {
-                        const res = await fetch(targetUrl, {
-                            method: "GET",
-                            credentials: "include",
-                            headers: {
-                                "Accept": "application/json, text/plain, */*",
-                                "X-Requested-With": "XMLHttpRequest"
-                            }
-                        });
-                        const text = await res.text();
-                        return { status: res.status, text };
-                    }""",
-                    url,
-                )
-            except Exception as e:
-                log_err(f"errore fetch_via_browser: {e}")
-                try:
-                    self._save_debug("debug_fetch_error", self.page.content())
-                except Exception:
-                    pass
-                return 502, {"error": f"request failed: {e}"}
-
-            status = int(result.get("status") or 502)
-            text = result.get("text") or ""
-            if self._is_blocked_html(status, text):
-                self._save_debug("debug_fetch_blocked", text or self.page.content())
-                return status, {"error": f"blocked / anti-bot (HTTP {status})"}
-
-            try:
-                return status, json.loads(text)
-            except Exception:
-                return status, {"results": [], "total_pages": 1, "raw_status": status}
+                    if attempt == 0 and self._is_connection_closed_error(e):
+                        try:
+                            self._reset_browser()
+                            continue
+                        except Exception as reset_err:
+                            log_err(f"errore _reset_browser: {reset_err}")
+                    try:
+                        html = self.page.content() if self.page and not self.page.is_closed() else ""
+                        self._save_debug("debug_fetch_error", html)
+                    except Exception:
+                        pass
+                    return 502, {"error": f"request failed: {e}"}
 
     def close(self):
         for obj in (self.context, self.browser):
+            if obj is None:
+                continue
             try:
                 obj.close()
             except Exception:
                 pass
-        try:
-            self.pw.stop()
-        except Exception:
-            pass
+        if self.pw is not None:
+            try:
+                self.pw.stop()
+            except Exception:
+                pass
+        self.context = None
+        self.browser = None
+        self.pw = None
+        self.page = None
+        self.warmed_up = False
 
 
 STATE = None
