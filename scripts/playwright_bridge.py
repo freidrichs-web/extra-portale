@@ -19,13 +19,15 @@ PROXY_URL = (
 
 LOG_PATH = os.environ.get("BRIDGE_LOG_PATH", "bridge_debug.log")
 
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
 CHROMIUM_ARGS = [
     "--no-sandbox",
     "--disable-setuid-sandbox",
     "--disable-dev-shm-usage",
-    "--disable-gpu",
-    "--no-zygote",
-    "--disable-features=IsolateOrigins,site-per-process",
     "--disable-blink-features=AutomationControlled",
 ]
 
@@ -105,12 +107,22 @@ class BridgeState:
         if proxy_cfg:
             kwargs["proxy"] = proxy_cfg
         self.browser = self.pw.chromium.launch(**kwargs)
+        self.browser.on("disconnected", lambda: log_err("evento: browser disconnected"))
         self.context = self.browser.new_context(
+            user_agent=USER_AGENT,
             locale="it-IT",
             timezone_id="Europe/Rome",
             viewport={"width": 1280, "height": 720},
+            extra_http_headers={
+                "Accept-Language": "it-IT,it;q=0.9,en-US;q=0.8,en;q=0.7",
+            },
+        )
+        self.context.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
         )
         self.page = self.context.new_page()
+        self.page.on("crash", lambda: log_err("evento: page crashed"))
+        self.page.on("close", lambda: log_err("evento: page closed"))
         self.warmed_up = False
 
     def _is_connection_closed_error(self, err):
@@ -134,12 +146,18 @@ class BridgeState:
 
     def _is_blocked_html(self, status, html):
         lower = (html or "").lower()
-        return status in (403, 429, 503) or "datadome" in lower or "captcha" in lower
+        return (
+            status in (403, 429, 503)
+            or "datadome" in lower
+            or "captcha-delivery" in lower
+            or "geo.captcha-delivery.com" in lower
+            or "cf-browser-verification" in lower
+        )
 
     def _save_debug(self, prefix, html):
         try:
             if self.page and not self.page.is_closed():
-                self.page.screenshot(path=f"{prefix}.png")
+                self.page.screenshot(path=f"{prefix}.png", full_page=True)
         except Exception:
             pass
         try:
@@ -149,10 +167,13 @@ class BridgeState:
             pass
 
     def warmup_home(self):
-        resp = self.page.goto(f"{BASE_URL}/", wait_until="domcontentloaded", timeout=60000)
+        target = f"{BASE_URL}/"
+        log_err(f"warmup_home goto {target}")
+        resp = self.page.goto(target, wait_until="domcontentloaded", timeout=60000)
         status = resp.status if resp else 502
         html = self.page.content()
         if self._is_blocked_html(status, html):
+            log_err(f"blocco su warmup_home HTTP {status} url={self.page.url}")
             self._save_debug("debug_warmup_blocked", html)
             return status, {"error": f"blocked on warmup (HTTP {status})"}
 
@@ -199,6 +220,7 @@ class BridgeState:
         status = int(result.get("status") or 502)
         text = result.get("text") or ""
         if self._is_blocked_html(status, text):
+            log_err(f"blocco su fetch HTTP {status} url={url}")
             self._save_debug("debug_fetch_blocked", text or self.page.content())
             return status, {"error": f"blocked / anti-bot (HTTP {status})"}
 
