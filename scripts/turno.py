@@ -2,7 +2,7 @@
 Uso: python scripts/turno.py rapido|completo <cartella immobiliare>
   rapido:   tutte quelle senza un giro rapido nelle ultime 20 ore, dalla più vecchia (girano una alla volta)
   completo: 3 regioni, un pezzo ciascuna: prima quelle mai finite (nell'ordine di MAI_FINITE), poi i giri a metà,
-            poi quella finita da più tempo, se sono passati almeno 25 giorni
+            poi quella finita da più tempo, se sono passati almeno 14 giorni
 REGIONE = una sola regione scelta a mano; OCCUPATE = regioni su cui sta lavorando il giro rapido (una per riga)."""
 import json
 import os
@@ -16,7 +16,7 @@ REGIONI = ["Abruzzo", "Basilicata", "Calabria", "Campania", "Emilia-Romagna", "F
            "Liguria", "Lombardia", "Marche", "Molise", "Piemonte", "Puglia", "Sardegna", "Sicilia", "Toscana",
            "Trentino-Alto Adige", "Umbria", "Valle d'Aosta", "Veneto"]
 REGIONI_COMPLETO = 3
-GIORNI_TRA_COMPLETI = 25
+GIORNI_TRA_COMPLETI = 14
 # le quasi finite, poi le piccole, poi le grandi (24/12/2026)
 MAI_FINITE = ["Lazio", "Lombardia", "Valle d'Aosta", "Trentino-Alto Adige", "Molise", "Sardegna", "Umbria", "Veneto",
               "Toscana", "Piemonte", "Puglia", "Sicilia"]
