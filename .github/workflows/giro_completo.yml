@@ -1,11 +1,10 @@
 name: Annunci - giro completo
 
-# Tutti gli annunci, prezzi e rimossi: due volte al giorno, una regione per volta, con gli stessi criteri del giro dal PC
+# Tutti gli annunci, prezzi e rimossi: ogni notte 2 regioni, una dopo l'altra, con gli stessi criteri del giro dal PC
 # (scripts/giro_a_pezzi.sh). Ogni turno riprende dalla pagina a cui era arrivato il precedente.
 on:
   schedule:
-    - cron: '17 12 * * *'     # 13:17 in Italia (14:17 con l'ora legale)
-    - cron: '17 20 * * *'     # 21:17
+    - cron: '17 21 * * *'     # 22:17 in Italia (23:17 con l'ora legale)
   workflow_dispatch:
     inputs:
       regione:

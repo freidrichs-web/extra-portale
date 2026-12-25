@@ -1,7 +1,7 @@
 """Sceglie le regioni da fare e le scrive come output del workflow (regioni=[...]).
 Uso: python scripts/turno.py rapido|completo <cartella immobiliare>
   rapido:   tutte quelle senza un giro rapido nelle ultime 20 ore, dalla più vecchia (girano una alla volta)
-  completo: una regione per giro: prima quelle mai finite (nell'ordine di MAI_FINITE), poi i giri a metà,
+  completo: 2 regioni per notte: prima quelle mai finite (nell'ordine di MAI_FINITE), poi i giri a metà,
             poi quella finita da più tempo, se sono passati almeno 14 giorni
 REGIONE = una sola regione scelta a mano; OCCUPATE = regioni su cui sta lavorando il giro rapido (una per riga)."""
 import json
@@ -15,7 +15,7 @@ from pausa import leggi_ora, motivo_pausa, ore_da, testi_blocco
 REGIONI = ["Abruzzo", "Basilicata", "Calabria", "Campania", "Emilia-Romagna", "Friuli-Venezia Giulia", "Lazio",
            "Liguria", "Lombardia", "Marche", "Molise", "Piemonte", "Puglia", "Sardegna", "Sicilia", "Toscana",
            "Trentino-Alto Adige", "Umbria", "Valle d'Aosta", "Veneto"]
-REGIONI_COMPLETO = 1      # una per giro, due giri al giorno
+REGIONI_COMPLETO = 2      # per notte, una dopo l'altra
 GIORNI_TRA_COMPLETI = 14
 # le quasi finite, poi le piccole, poi le grandi (24/12/2026)
 MAI_FINITE = ["Lazio", "Lombardia", "Valle d'Aosta", "Trentino-Alto Adige", "Molise", "Sardegna", "Umbria", "Veneto",
