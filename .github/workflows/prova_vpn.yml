@@ -1,0 +1,17 @@
+name: Prova VPN di riserva
+on:
+  push:
+    branches: [vpn-riserva]
+    paths: [".github/workflows/prova_vpn.yml", "scripts/prova_vpn.py", "scripts/vpn_riserva.py"]
+permissions:
+  contents: read
+jobs:
+  prova:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -q requests && python -u scripts/prova_vpn.py
