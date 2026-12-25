@@ -230,6 +230,21 @@ def _scarta(server: dict, motivo: str) -> None:
     sospendi(server["id"], ore=ORE_SOSPENSIONE)
 
 
+def ip_in_uso() -> str | None:
+    return _stato["id"]
+
+
+def escludi_nel_giro(ip: str | None) -> None:
+    if ip:
+        _stato["guasti"].add(ip)
+
+
+def prepara_rotazione() -> None:
+    """Chiude il tunnel corrente e dimentica solo i guasti in memoria di questo giro (non i sospesi su file)."""
+    chiudi()
+    _stato["guasti"].clear()
+
+
 def collegamenti(massimo: int):
     if not disponibile():
         return
