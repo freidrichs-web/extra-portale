@@ -101,21 +101,19 @@ RICERCHE_SPECIALI = [
 conn = None
 req_count = 0
 
-# ---- motore e proxy -------------------------------------------------------------------
-# Come in notizie-portale (proxy_it.py): proxy pubblici italiani, prima quello che ha già funzionato.
-# Si passa a un altro proxy solo se quello in uso non arriva al sito (errore di rete); un rifiuto del
-# sito (anti-bot, 403, 429) non si aggira cambiando proxy: il giro si ferma e riprende la notte dopo.
-# Con il secret PROXY_ANNUNCI impostato si usa solo quello.
-import proxy_it
+# ---- motore e VPN di riserva ------------------------------------------------------------
+# Si parte sempre in diretta. Se la connessione non arriva al sito (errore di rete) si passa a un server di VPN Gate
+# (vpn_riserva.py), e da un server spento al successivo. Un rifiuto del sito (anti-bot, 403, 429) non si aggira
+# cambiando server: il giro si ferma. Con il secret PROXY_ANNUNCI impostato si usa solo quello, senza VPN.
+import vpn_riserva
 
 SERVER_SCRIPT = os.path.join(BASE_DIR, "scraper_engine", "run.py")
 PROXY_FISSO = (os.environ.get("PROXY_ANNUNCI") or "").strip() or None
 VAR_PROXY = os.environ.get("MOTORE_VAR_PROXY") or "MOTORE_PROXY"     # variabile da cui il motore legge il proxy
-MAX_PROXY_ALL_AVVIO = 20      # proxy da provare prima di passare alla lettura diretta
-MAX_CAMBI_PROXY = 10          # cambi di proxy durante il giro, se quello in uso si spegne
+MAX_VPN = 8                   # server VPN da provare ogni volta, prima di tornare alla connessione diretta
+MAX_CAMBI = 10                # cambi di connessione durante il giro
 server_proc = None
-proxy_in_uso = None
-cambi_proxy = 0
+cambi = 0
 
 
 def segna_blocco():
@@ -161,7 +159,7 @@ def _ferma_motore():
 
 def _avvia_motore(proxy):
     """Avvia il motore con il proxy dato (None = connessione diretta) e aspetta che risponda."""
-    global server_proc, proxy_in_uso
+    global server_proc
     _ferma_motore()
     env = dict(os.environ)
     if proxy:
@@ -170,7 +168,6 @@ def _avvia_motore(proxy):
         env.pop(VAR_PROXY, None)
     server_proc = subprocess.Popen([sys.executable, SERVER_SCRIPT], env=env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    proxy_in_uso = proxy
     for _ in range(40):
         try:
             if _chiedi("/health", timeout=3)[0] == 200:
@@ -183,38 +180,37 @@ def _avvia_motore(proxy):
 
 
 def _rifiuto(status, data):
-    """True se è il sito a rifiutare (anti-bot, 403, 429, motore in pausa), non il proxy a non arrivarci."""
+    """True se è il sito a rifiutare (anti-bot, 403, 429, motore in pausa), non la connessione a non arrivarci."""
     msg = str(data).lower()
-    if "request failed" in msg:       # errore di rete (proxy spento, timeout): non è il sito che rifiuta
+    if "request failed" in msg:       # errore di rete (server spento, timeout): non è il sito che rifiuta
         return False
     # solo i codici HTTP veri: "after 4291 ms" in un errore di curl non è un 429
     return status == 503 or "blocked" in msg or "anti-bot" in msg or re.search(r"\bhttp (403|429)\b", msg) is not None
 
 
-def _scegli_proxy(max_proxy):
-    """Avvia il motore con il primo proxy che porta al sito. Restituisce False se il sito rifiuta."""
-    for p in proxy_it.candidati(max_proxy):
+def _scegli_vpn():
+    """Avvia il motore con il primo server VPN che porta al sito. False se il sito rifiuta, None se nessuno ci arriva."""
+    for p in vpn_riserva.collegamenti(MAX_VPN):
         _avvia_motore(p)
         try:
             st, d = _chiedi("/locations/autocomplete?query=Roma&limit=1", timeout=60)
         except Exception as e:
             st, d = 0, {"error": f"request failed: {e}"}
         if st == 200:
-            proxy_it._stato["buono"] = p
-            print(f"Uso il proxy {p}", flush=True)
+            print(f"Uso la VPN {vpn_riserva.in_uso()}", flush=True)
             return True
         if _rifiuto(st, d):
             segna_blocco()
-            print(f"Il sito rifiuta anche tramite proxy ({str(d)[:120]}): non provo altri proxy.", flush=True)
-            proxy_it.scarta(p)
+            print(f"Il sito rifiuta anche tramite VPN ({str(d)[:120]}): non provo altri server.", flush=True)
+            vpn_riserva.chiudi()
             return False
-        proxy_it.scarta(p)      # proxy spento o lento
-    return None                 # nessun proxy arriva al sito
+        print(f"  VPN {vpn_riserva.in_uso()}: non arriva al sito", flush=True)
+    return None
 
 
 def start_api_server():
-    """Si parte con la connessione diretta. I proxy pubblici sono solo una riserva per quando la diretta
-    non arriva al sito (errore di rete); se il sito rifiuta (anti-bot) ci si ferma: niente proxy per aggirarlo."""
+    """Si parte con la connessione diretta. La VPN è solo una riserva per quando la diretta
+    non arriva al sito (errore di rete); se il sito rifiuta (anti-bot) ci si ferma: niente VPN per aggirarlo."""
     if not os.path.exists(SERVER_SCRIPT):
         print("ERRORE: scraper_engine/run.py non trovato, nessun aggiornamento.", flush=True)
         sys.exit(1)
@@ -235,35 +231,34 @@ def start_api_server():
         print(f"Il sito rifiuta le richieste ({str(d)[:120]}): nessun aggiornamento, si riprova al prossimo giro.", flush=True)
         _ferma_motore()
         sys.exit(0)
-    print(f"La connessione diretta non arriva al sito ({str(d)[:120]}): provo i proxy pubblici come riserva.", flush=True)
-    esito = _scegli_proxy(MAX_PROXY_ALL_AVVIO)
+    print(f"La connessione diretta non arriva al sito ({str(d)[:120]}): provo la VPN di riserva.", flush=True)
+    esito = _scegli_vpn()
     if esito:
         print("Server API pronto!", flush=True)
         return
     _ferma_motore()
-    print("Nessun proxy arriva al sito" + (" (il sito rifiuta)" if esito is False else "") +
+    print("Nessun server VPN arriva al sito" + (" (il sito rifiuta)" if esito is False else "") +
           ": nessun aggiornamento, si riprova al prossimo giro.", flush=True)
     sys.exit(0)
 
 
-def _cambia_proxy():
-    """Errore di rete durante il giro: dalla diretta si passa a un proxy pubblico, da un proxy spento al successivo,
-    finiti i proxy si torna alla diretta. Mai dopo un rifiuto del sito (quello ferma il giro in api_get)."""
-    global cambi_proxy
-    if PROXY_FISSO or cambi_proxy >= MAX_CAMBI_PROXY:
+def _cambia_connessione():
+    """Errore di rete durante il giro: dalla diretta si passa alla VPN, da un server spento al successivo, finiti i
+    server si torna alla diretta. Mai dopo un rifiuto del sito (quello ferma il giro in api_get)."""
+    global cambi
+    if PROXY_FISSO or cambi >= MAX_CAMBI:
         return False
-    cambi_proxy += 1
-    if proxy_in_uso:
-        proxy_it.scarta(proxy_in_uso)
-        print(f"Il proxy {proxy_in_uso} non risponde più ({cambi_proxy}/{MAX_CAMBI_PROXY}).", flush=True)
+    cambi += 1
+    if vpn_riserva.in_uso():
+        print(f"La VPN {vpn_riserva.in_uso()} non risponde più ({cambi}/{MAX_CAMBI}).", flush=True)
     else:
-        print(f"Connessione diretta: errore di rete, provo un proxy pubblico ({cambi_proxy}/{MAX_CAMBI_PROXY}).", flush=True)
-    esito = _scegli_proxy(MAX_PROXY_ALL_AVVIO)
+        print(f"Connessione diretta: errore di rete, provo la VPN ({cambi}/{MAX_CAMBI}).", flush=True)
+    esito = _scegli_vpn()
     if esito:
         return True
     if esito is False:
         return False                     # il sito rifiuta: ci si ferma
-    print("Nessun proxy utilizzabile: torno alla connessione diretta.", flush=True)
+    print("Nessuna VPN utilizzabile: torno alla connessione diretta.", flush=True)
     _avvia_motore(None)
     return True
 
@@ -299,13 +294,13 @@ def api_get(path):
             if _rifiuto(resp.status, data):
                 segna_blocco()
                 return None, True
-            # errore di rete del motore (proxy spento, timeout): si cambia proxy e si riprova
-            if resp.status == 502 and _cambia_proxy():
+            # errore di rete del motore (timeout, server spento): si cambia connessione e si riprova
+            if resp.status == 502 and _cambia_connessione():
                 continue
         except Exception as e:
             print(f"DEBUG ERRORE su {path}: {e}", flush=True)
             conn = None
-            if tentativo and _cambia_proxy():
+            if tentativo and _cambia_connessione():
                 continue
     return None, False
 

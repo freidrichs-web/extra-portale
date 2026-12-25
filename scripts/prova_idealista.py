@@ -1,9 +1,8 @@
-"""Prova: il motore idealista-scraper arriva a idealista.it dai server di GitHub, tramite i proxy pubblici
-italiani di proxy_it.py (come notizie-portale)? Si cambia proxy solo se quello in uso non arriva al sito;
-se il sito rifiuta (anti-bot) ci si ferma, senza provare altri proxy."""
+"""Prova: il motore idealista-scraper arriva a idealista.it dai server di GitHub? Prima in diretta; la VPN di riserva
+(vpn_riserva.py) si prova solo se la connessione non arriva al sito. Se il sito rifiuta (anti-bot) ci si ferma."""
 import json, os, subprocess, sys, time, urllib.parse, http.client
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import proxy_it
+import vpn_riserva
 
 def get(path, timeout=90):
     c = http.client.HTTPConnection("127.0.0.1", 8000, timeout=timeout)
@@ -32,24 +31,30 @@ def rifiuto(st, d):
     m = str(d).lower()
     return st == 503 or "blocked" in m or "anti-bot" in m
 
+def connessioni():
+    if fisso:
+        yield fisso, "proxy dal secret"
+        return
+    yield None, "connessione diretta"
+    for p in vpn_riserva.collegamenti(8):
+        yield p, f"VPN {vpn_riserva.in_uso()}"
+
 scelto = None
 fisso = (os.environ.get("IDEALISTA_PROXY") or "").strip()
-candidati = [fisso] if fisso else list(proxy_it.candidati(30))
-for i, p in enumerate(candidati, 1):
+for i, (p, nome) in enumerate(connessioni(), 1):
     avvia(p)
     t = time.time()
     try: st, d = get("/locations/search?query=Molise&country=it")
     except Exception as e: st, d = 0, {"error": f"nessuna risposta dal motore: {e}"}
-    print(f"[{i}] {p}: HTTP {st} in {time.time()-t:.0f}s  {json.dumps(d, ensure_ascii=False)[:160]}", flush=True)
+    print(f"[{i}] {nome}: HTTP {st} in {time.time()-t:.0f}s  {json.dumps(d, ensure_ascii=False)[:160]}", flush=True)
     if st == 200:
-        scelto = p; break
+        scelto = nome; break
     if rifiuto(st, d):
-        print("-> idealista rifiuta tramite proxy (anti-bot): mi fermo, non provo altri proxy.", flush=True)
+        print("-> idealista rifiuta (anti-bot): mi fermo, non provo altre connessioni.", flush=True)
         break
-    proxy_it.scarta(p)
 
 if scelto:
-    print(f"\nPROXY OK: {scelto}", flush=True)
+    print(f"\nCONNESSIONE OK: {scelto}", flush=True)
     for loc in ("molise", "campobasso-provincia", "termoli-campobasso"):
         time.sleep(6)
         st, d = get(f"/properties/search?location={loc}&country=it&operation=sale&property_type=homes&page=1")
@@ -61,5 +66,5 @@ if scelto:
         print(json.dumps(res[0] if res else d, ensure_ascii=False)[:1500])
         if rifiuto(st, d): print("-> rifiuto: mi fermo."); break
 else:
-    print("\nNESSUN PROXY HA FUNZIONATO", flush=True)
+    print("\nNESSUNA CONNESSIONE HA FUNZIONATO", flush=True)
 if proc: proc.terminate()
