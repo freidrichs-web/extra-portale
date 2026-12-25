@@ -20,7 +20,6 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "immobiliare")
 COMUNI_FILE = os.path.join(DATA_DIR, "tutti_i_comuni_immobiliare.txt")
 ZONE_FILE = os.path.join(DATA_DIR, "tutte_le_zone_immobiliare.txt")
-# annunci: immobiliare/Annunci/<regione>/<provincia>/<comune>.csv (i file di stato restano in immobiliare/)
 ANNUNCI_DIR = os.path.join(DATA_DIR, "Annunci")
 
 CONTRATTI = ("sale", "rent")
@@ -30,7 +29,6 @@ CATEGORIE = ("residential", "land", "garages", "shops", "offices", "warehouses",
 OGGI = date.today().isoformat()
 START_TIME = time.time()
 MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60
-
 PAGINE_MAX = int(os.environ.get("PAGINE_MAX") or 0)
 
 REGIONI = [
@@ -166,32 +164,38 @@ def _avvia_motore(proxy):
     sys.exit(1)
 
 
-def _da_sospendere(status, data):
-    if status != 200:
-        return True
+def _rifiuto(status, data):
     msg = str(data).lower()
-    return any(k in msg for k in ("error", "timeout", "unavailable", "failed"))
+    if status in (403, 429, 503) or re.search(r"\bhttp (403|429)\b", msg):
+        return True
+    if "request failed" in msg:
+        return False
+    return status != 200 and ("blocked" in msg or "anti-bot" in msg or "captcha" in msg)
+
+
+def _prova_sito():
+    try:
+        return _chiedi("/locations/autocomplete?query=Roma&limit=1", timeout=60)
+    except Exception as e:
+        return 0, {"error": f"request failed: {e}"}
 
 
 def _scegli_vpn():
-    visto_pausa = False
+    """Sceglie il primo server VPN che risponde 200. Su 403/429/503/anti-bot sospende l'IP per 24h e passa al prossimo."""
+    visto_rifiuto = False
     for p in vpn_riserva.collegamenti(MAX_VPN):
         _avvia_motore(p)
-        try:
-            st, d = _chiedi("/locations/autocomplete?query=Roma&limit=1", timeout=60)
-        except Exception as e:
-            st, d = 0, {"error": f"request failed: {e}"}
+        st, d = _prova_sito()
         if st == 200:
             print(f"Uso la VPN {vpn_riserva.in_uso()}", flush=True)
             return True
-        if _da_sospendere(st, d):
-            visto_pausa = True
-            segna_pausa()
-            vpn_riserva.sospendi()
-            print(f"  VPN {vpn_riserva.in_uso()}: risposta {st}, sospesa; provo la prossima.", flush=True)
+        if _rifiuto(st, d):
+            visto_rifiuto = True
+            vpn_riserva.sospendi(ore=24)
+            print(f"  VPN {vpn_riserva.in_uso()}: risposta {st}, sospesa 24h; provo la prossima.", flush=True)
             continue
-        print(f"  VPN {vpn_riserva.in_uso()}: risposta non valida ({str(d)[:120]}), provo la prossima.", flush=True)
-    return False if visto_pausa else None
+        print(f"  VPN {vpn_riserva.in_uso()}: errore di rete ({str(d)[:120]}), provo la prossima.", flush=True)
+    return False if visto_rifiuto else None
 
 
 def start_api_server():
@@ -204,35 +208,36 @@ def start_api_server():
         print("Server API pronto (proxy dal secret PROXY_ANNUNCI)!", flush=True)
         return
     _avvia_motore(None)
-    try:
-        st, d = _chiedi("/locations/autocomplete?query=Roma&limit=1", timeout=60)
-    except Exception as e:
-        st, d = 0, {"error": f"request failed: {e}"}
+    st, d = _prova_sito()
     if st == 200:
         print("Server API pronto (connessione diretta)!", flush=True)
         return
-    if _da_sospendere(st, d):
-        segna_pausa()
-        print(f"Risposta {st} in diretta: provo la VPN di riserva.", flush=True)
+    if _rifiuto(st, d):
+        print(f"Risposta {st} in diretta: provo la rotazione su VPN di riserva.", flush=True)
     else:
         print(f"Connessione diretta non disponibile ({str(d)[:120]}): provo la VPN di riserva.", flush=True)
     esito = _scegli_vpn()
     if esito:
         print("Server API pronto!", flush=True)
         return
+    segna_pausa()
     _ferma_motore()
     print("Nessun server VPN ha risposto con successo: nessun aggiornamento, si riprova al prossimo giro.", flush=True)
     sys.exit(0)
 
 
-def _cambia_connessione():
+def _cambia_connessione(sospendi_attuale_24h=False):
+    """Ruota connessione (dalla diretta alla VPN, o da una VPN all'altra). True se cambiata, False se esaurita."""
     global cambi
     if PROXY_FISSO or cambi >= MAX_CAMBI:
         return False
     cambi += 1
     if vpn_riserva.in_uso():
-        vpn_riserva.sospendi()
-        print(f"La VPN {vpn_riserva.in_uso()} non risponde più ({cambi}/{MAX_CAMBI}).", flush=True)
+        if sospendi_attuale_24h:
+            vpn_riserva.sospendi(ore=24)
+            print(f"La VPN {vpn_riserva.in_uso()} ha dato blocco/403/429, sospesa 24h; cambio ({cambi}/{MAX_CAMBI}).", flush=True)
+        else:
+            print(f"La VPN {vpn_riserva.in_uso()} non risponde più ({cambi}/{MAX_CAMBI}).", flush=True)
     else:
         print(f"Connessione diretta: cambio verso VPN ({cambi}/{MAX_CAMBI}).", flush=True)
     esito = _scegli_vpn()
@@ -271,18 +276,19 @@ def api_get(path):
             print(f"DEBUG HTTP {resp.status} su {path}: {str(data)[:200]}", flush=True)
             if resp.status in (400, 404):
                 return {"results": [], "richiesta_non_valida": True}, False
-            if _da_sospendere(resp.status, data):
+            if _rifiuto(resp.status, data):
+                if _cambia_connessione(sospendi_attuale_24h=True):
+                    conn = None
+                    continue
                 segna_pausa()
-                if vpn_riserva.in_uso():
-                    vpn_riserva.sospendi()
                 return None, True
-            if resp.status == 502 and _cambia_connessione():
+            if resp.status == 502 and _cambia_connessione(sospendi_attuale_24h=False):
                 conn = None
                 continue
         except Exception as e:
             print(f"DEBUG ERRORE su {path}: {e}", flush=True)
             conn = None
-            if tentativo and _cambia_connessione():
+            if tentativo and _cambia_connessione(sospendi_attuale_24h=False):
                 continue
     return None, False
 
