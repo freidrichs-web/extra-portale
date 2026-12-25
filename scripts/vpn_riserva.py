@@ -1,10 +1,10 @@
 """Connessione di riserva: i server VPN pubblici di VPN Gate (https://www.vpngate.net), al posto dei vecchi proxy.
-Si usa solo quando la connessione diretta non arriva al sito (errore di rete). Un rifiuto del sito (anti-bot, 403, 429)
-non si aggira cambiando server: chi usa questo modulo in quel caso si ferma.
+Viene usata come riserva quando la connessione diretta non basta o viene bloccata.
+La sospensione dell'IP VPN è gestita dal chiamante (es. su 403, 429, 503 o anti-bot), non incondizionatamente dopo yield.
 
 Nella VPN passa solo il traffico del motore: un piccolo proxy locale (127.0.0.1) esce dal tunnel, tutto il resto
 (git, GitHub, pip) continua sulla connessione normale. Se il tunnel cade le richieste falliscono, non escono in diretta.
-Un server che non si collega o non arriva al sito resta sospeso per 24 ore, anche nei giri successivi (vedi memoria).
+Un server che non si collega resta sospeso per 24 ore, anche nei giri successivi (vedi memoria).
 I server sono di volontari: del loro file si prendono solo indirizzo, cifratura e certificati, mai altri comandi.
 Funziona su Linux con sudo (GitHub Actions, dove openvpn si installa da solo la prima volta che serve). Sul PC Windows
 la riserva non c'è: resta la connessione diretta."""
@@ -209,7 +209,7 @@ def _collega(server: dict) -> bool:
 
 def collegamenti(massimo: int):
     """Prova i server uno alla volta: per ognuno che si collega restituisce l'indirizzo del proxy locale da dare al
-    motore. Se il server non arriva al sito si chiede il successivo, e quello di prima resta sospeso."""
+    motore. La sospensione su rifiuto (403/429/anti-bot) è lasciata al chiamante."""
     if not disponibile():
         return
     provati = 0
@@ -230,7 +230,6 @@ def collegamenti(massimo: int):
             continue
         _stato.update(server=s["nome"], id=s["id"])
         yield f"http://127.0.0.1:{_avvia_proxy_locale()}"
-        sospendi(s["id"])                    # si chiede il successivo: questo non arriva al sito
     chiudi()
 
 
