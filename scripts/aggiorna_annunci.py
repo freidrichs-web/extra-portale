@@ -287,7 +287,7 @@ def api_get(path):
             print("Pausa rilevata su un'altra regione: mi fermo anch'io.", flush=True)
             return None, True
     conn = None
-    for tentativo in range(3):
+    for tentativo in range(20):
         try:
             if conn is None:
                 conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=90)
