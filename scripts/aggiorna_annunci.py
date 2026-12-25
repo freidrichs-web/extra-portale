@@ -913,6 +913,8 @@ def main():
                             w = csv.writer(fo, delimiter=";")
                             w.writerows(rows)
 
+            f_state.close()      # Windows non cancella un file ancora aperto
+            f_run.close()
             if os.path.exists(STATE_FILE):
                 os.remove(STATE_FILE)
             if os.path.exists(RUN_IDS_FILE):
