@@ -190,7 +190,8 @@ def _rifiuto(status, data):
 
 
 def _scegli_vpn():
-    """Prova i server VPN finché uno non risponde 200; su rifiuto passa al prossimo."""
+    """Avvia il motore con il primo server VPN che porta al sito.
+    Su 403/429/503/anti-bot sospende l'IP per 24h e passa al prossimo server."""
     visto_rifiuto = False
     for p in vpn_riserva.collegamenti(MAX_VPN):
         _avvia_motore(p)
@@ -204,9 +205,10 @@ def _scegli_vpn():
         if _rifiuto(st, d):
             visto_rifiuto = True
             segna_blocco()
-            print(f"  VPN {vpn_riserva.in_uso()}: rifiuto ({st}) - provo il prossimo server.", flush=True)
+            vpn_riserva.sospendi()  # sospende l'IP VPN in uso per ORE_SOSPENSIONE (24h)
+            print(f"  VPN {vpn_riserva.in_uso()}: rifiuto ({st}), sospesa 24h; provo la prossima.", flush=True)
             continue
-        print(f"  VPN {vpn_riserva.in_uso()}: non arriva al sito, sospesa per 24 ore", flush=True)
+        print(f"  VPN {vpn_riserva.in_uso()}: errore di rete ({str(d)[:120]}), provo la prossima.", flush=True)
     return False if visto_rifiuto else None
 
 
