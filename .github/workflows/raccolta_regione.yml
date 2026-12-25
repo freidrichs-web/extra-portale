@@ -59,6 +59,9 @@ jobs:
           PROXY_ANNUNCI: ${{ secrets.PROXY_ANNUNCI }}
           TARGET_AREA: ${{ inputs.regione }}
           MODALITA: ${{ inputs.modalita }}
+          # secondi tra una pagina e l'altra, solo su GitHub (minimo 30); per il PC vedi scripts/locale.sh
+          ATTESA_DA: '30'
+          ATTESA_A: '60'
         run: |
           cp -r private_repo/immobiliare ./immobiliare
           if [ "$MODALITA" = completo ]; then bash scripts/giro_a_pezzi.sh; else python -u scripts/aggiorna_annunci.py; fi
