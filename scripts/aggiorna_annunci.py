@@ -99,8 +99,10 @@ PROXY_FISSO = (os.environ.get("PROXY_ANNUNCI") or "").strip() or None
 VAR_PROXY = os.environ.get("MOTORE_VAR_PROXY") or "MOTORE_PROXY"
 MAX_VPN = 8
 MAX_CAMBI = 10
+RUOTA_VPN_PER_CONTRATTO = os.environ.get("RUOTA_VPN_PER_CONTRATTO", "1").strip().lower() not in ("0", "false", "no")
 server_proc = None
 cambi = 0
+_ultimo_contratto_vpn = None
 
 
 def segna_pausa():
@@ -196,6 +198,25 @@ def _scegli_vpn():
             continue
         print(f"  VPN {vpn_riserva.in_uso()}: errore di rete ({str(d)[:120]}), provo la prossima.", flush=True)
     return False if visto_rifiuto else None
+
+
+def ruota_vpn_per_contratto(contratto):
+    """Cambia server VPN quando cambia il contratto (es. da sale a rent), escludendo l'IP precedente nel giro."""
+    global _ultimo_contratto_vpn, conn
+    if not RUOTA_VPN_PER_CONTRATTO or PROXY_FISSO or not vpn_riserva.disponibile():
+        return
+    if _ultimo_contratto_vpn == contratto:
+        return
+    if _ultimo_contratto_vpn is not None:
+        ip_precedente = vpn_riserva.ip_in_uso()
+        print(f"Cambio contratto ({_ultimo_contratto_vpn} -> {contratto}): cambio server VPN.", flush=True)
+        conn = None
+        vpn_riserva.prepara_rotazione()
+        vpn_riserva.escludi_nel_giro(ip_precedente)
+        if not _scegli_vpn():
+            print("Nessuna nuova VPN disponibile per il cambio contratto: torno alla connessione diretta.", flush=True)
+            _avvia_motore(None)
+    _ultimo_contratto_vpn = contratto
 
 
 def start_api_server():
@@ -567,6 +588,7 @@ def giro_rapido(rname, rkey):
     print(f"AGGIORNAMENTO RAPIDO {rname} ({rkey}): {len(noti)} annunci già salvati", flush=True)
     try:
         for co in CONTRATTI:
+            ruota_vpn_per_contratto(co)
             for ca in CATEGORIE:
                 extra = "" if co == "auction" else "&private_only=true&exclude_auctions=true"
                 senza = 0
@@ -817,6 +839,7 @@ def main():
         print(f"Avvio aggiornamento annunci privati su {REGIONI} (già visti nel ciclo: {len(run_ids)})...", flush=True)
         for rname, rkey in REGIONI:
             for co in CONTRATTI if not mirato else ():
+                ruota_vpn_per_contratto(co)
                 for ca in CATEGORIE:
                     if interrupted:
                         break
