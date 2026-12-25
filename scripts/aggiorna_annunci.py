@@ -180,16 +180,18 @@ def _avvia_motore(proxy):
 
 
 def _rifiuto(status, data):
-    """True se è il sito a rifiutare (anti-bot, 403, 429, motore in pausa), non la connessione a non arrivarci."""
+    """True per trattare quasi ogni risposta/errore come rifiuto (utile per trigger VPN)."""
+    if status in (403, 429, 503):
+        return True
     msg = str(data).lower()
-    if "request failed" in msg:       # errore di rete (server spento, timeout): non è il sito che rifiuta
-        return False
-    # solo i codici HTTP veri: "after 4291 ms" in un errore di curl non è un 429
-    return status == 503 or "blocked" in msg or "anti-bot" in msg or re.search(r"\bhttp (403|429)\b", msg) is not None
+    if any(k in msg for k in ("blocked", "anti-bot", "captcha", "rate limit", "request failed", "timeout")):
+        return True
+    return re.search(r"\bhttp (403|429)\b", msg) is not None
 
 
 def _scegli_vpn():
-    """Avvia il motore con il primo server VPN che porta al sito. False se il sito rifiuta, None se nessuno ci arriva."""
+    """Prova i server VPN finché uno non risponde 200; su rifiuto passa al prossimo."""
+    visto_rifiuto = False
     for p in vpn_riserva.collegamenti(MAX_VPN):
         _avvia_motore(p)
         try:
@@ -200,12 +202,12 @@ def _scegli_vpn():
             print(f"Uso la VPN {vpn_riserva.in_uso()}", flush=True)
             return True
         if _rifiuto(st, d):
+            visto_rifiuto = True
             segna_blocco()
-            print(f"Il sito rifiuta anche tramite VPN ({str(d)[:120]}): non provo altri server.", flush=True)
-            vpn_riserva.chiudi()
-            return False
+            print(f"  VPN {vpn_riserva.in_uso()}: rifiuto ({st}) - provo il prossimo server.", flush=True)
+            continue
         print(f"  VPN {vpn_riserva.in_uso()}: non arriva al sito, sospesa per 24 ore", flush=True)
-    return None
+    return False if visto_rifiuto else None
 
 
 def start_api_server():
@@ -229,17 +231,15 @@ def start_api_server():
         return
     if _rifiuto(st, d):
         segna_blocco()
-        print(f"Il sito rifiuta le richieste ({str(d)[:120]}): nessun aggiornamento, si riprova al prossimo giro.", flush=True)
-        _ferma_motore()
-        sys.exit(0)
-    print(f"La connessione diretta non arriva al sito ({str(d)[:120]}): provo la VPN di riserva.", flush=True)
+        print(f"Rifiuto/blocco rilevato ({st}): provo comunque la VPN di riserva.", flush=True)
+    else:
+        print(f"La connessione diretta non arriva al sito ({str(d)[:120]}): provo la VPN di riserva.", flush=True)
     esito = _scegli_vpn()
     if esito:
         print("Server API pronto!", flush=True)
         return
     _ferma_motore()
-    print("Nessun server VPN arriva al sito" + (" (il sito rifiuta)" if esito is False else "") +
-          ": nessun aggiornamento, si riprova al prossimo giro.", flush=True)
+    print("Nessun server VPN ha risposto con successo: nessun aggiornamento, si riprova al prossimo giro.", flush=True)
     sys.exit(0)
 
 
