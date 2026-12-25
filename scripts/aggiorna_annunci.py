@@ -23,19 +23,15 @@ ZONE_FILE = os.path.join(DATA_DIR, "tutte_le_zone_immobiliare.txt")
 # annunci: immobiliare/Annunci/<regione>/<provincia>/<comune>.csv (i file di stato restano in immobiliare/)
 ANNUNCI_DIR = os.path.join(DATA_DIR, "Annunci")
 
-# Le aste non si leggono più (24/12/2026): quelle già salvate restano come sono e non si segnano come rimosse.
-# Per riprenderle basta rimettere "auction" qui.
 CONTRATTI = ("sale", "rent")
 ASTE = "auction" in CONTRATTI
-# senza "new_builds": le nuove costruzioni sono di costruttori e agenzie, e si tengono solo i privati
 CATEGORIE = ("residential", "land", "garages", "shops", "offices", "warehouses", "buildings", "storage")
 
 OGGI = date.today().isoformat()
 START_TIME = time.time()
-MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60     # un job di GitHub dura al massimo 6 ore
+MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60
 
-# il giro completo va a pezzi: dopo queste richieste si ferma, salva e la volta dopo riprende dalla stessa pagina
-PAGINE_MAX = int(os.environ.get("PAGINE_MAX") or 0)     # 0 = senza limite
+PAGINE_MAX = int(os.environ.get("PAGINE_MAX") or 0)
 
 REGIONI = [
     ("Abruzzo", "Abruzzo"), ("Basilicata", "Basilicata"), ("Calabria", "Calabria"),
@@ -54,10 +50,9 @@ TARGET_AREA = os.environ.get("TARGET_AREA", "").strip()
 SUFFIX = f"_{safe_name(TARGET_AREA)}" if TARGET_AREA else ""
 STATE_FILE = os.path.join(DATA_DIR, f".stato{SUFFIX}.txt")
 RUN_IDS_FILE = os.path.join(DATA_DIR, f".id_giro{SUFFIX}.txt")
-COMPLETO_FILE = os.path.join(DATA_DIR, f".completo{SUFFIX}.txt")   # data dell'ultimo giro completo finito
-RAPIDO_FILE = os.path.join(DATA_DIR, f".rapido{SUFFIX}.txt")       # ultimo giro rapido e categorie rimaste a metà
-MIRATO_FILE = os.path.join(DATA_DIR, f".mirato{SUFFIX}.txt")       # avanzamento del giro mirato; ultima riga "FATTO|data"
-# prima riga del file di stato: un giro iniziato con regole diverse (es. agenzie comprese) si ricomincia
+COMPLETO_FILE = os.path.join(DATA_DIR, f".completo{SUFFIX}.txt")
+RAPIDO_FILE = os.path.join(DATA_DIR, f".rapido{SUFFIX}.txt")
+MIRATO_FILE = os.path.join(DATA_DIR, f".mirato{SUFFIX}.txt")
 VERSIONE_GIRO = "#v2-solo-privati"
 
 match_reg = []
@@ -87,9 +82,6 @@ HEADER = [
 ]
 COL = {h: i for i, h in enumerate(HEADER)}
 
-# Ricerche in più del giro completo, per quello che nei risultati non è scritto: (filtro, colonna, valore, contratti, categorie).
-# Le categorie sono solo quelle dove il sito applica il filtro: altrove lo ignora e ridà tutti gli annunci.
-# Proprietà vuota = intera proprietà o non indicata da chi ha pubblicato.
 RICERCHE_SPECIALI = [
     ("investment=true", "A_reddito", "Sì", ("sale",), ("residential", "offices")),
 ] + [
@@ -102,27 +94,23 @@ conn = None
 req_count = 0
 
 # ---- motore e VPN di riserva ------------------------------------------------------------
-# Si parte sempre in diretta. Se la connessione non arriva al sito (errore di rete) si passa a un server di VPN Gate
-# (vpn_riserva.py), e da un server spento al successivo. Un rifiuto del sito (anti-bot, 403, 429) non si aggira
-# cambiando server: il giro si ferma. Con il secret PROXY_ANNUNCI impostato si usa solo quello, senza VPN.
 import vpn_riserva
 
 SERVER_SCRIPT = os.path.join(BASE_DIR, "scraper_engine", "run.py")
 PROXY_FISSO = (os.environ.get("PROXY_ANNUNCI") or "").strip() or None
-VAR_PROXY = os.environ.get("MOTORE_VAR_PROXY") or "MOTORE_PROXY"     # variabile da cui il motore legge il proxy
-MAX_VPN = 8                   # server VPN da provare ogni volta, prima di tornare alla connessione diretta
-MAX_CAMBI = 10                # cambi di connessione durante il giro
+VAR_PROXY = os.environ.get("MOTORE_VAR_PROXY") or "MOTORE_PROXY"
+MAX_VPN = 8
+MAX_CAMBI = 10
 server_proc = None
 cambi = 0
 
 
-def segna_blocco():
+def segna_pausa():
     with open(os.path.join(DATA_DIR, f".blocco{SUFFIX}.txt"), "w", encoding="utf-8") as f:
         f.write(datetime.now(timezone.utc).isoformat(timespec="seconds") + "\n")
 
 
-def blocco_altrove():
-    """Durante il giro: True se nel frattempo il sito ha rifiutato un'altra regione (letto dalla repo dei dati)."""
+def pausa_altrove():
     def git(*a):
         return subprocess.run(["git", "-C", os.path.join(BASE_DIR, "private_repo"), *a], capture_output=True, text=True,
                               timeout=180, check=True).stdout
@@ -158,7 +146,6 @@ def _ferma_motore():
 
 
 def _avvia_motore(proxy):
-    """Avvia il motore con il proxy dato (None = connessione diretta) e aspetta che risponda."""
     global server_proc
     _ferma_motore()
     env = dict(os.environ)
@@ -179,20 +166,15 @@ def _avvia_motore(proxy):
     sys.exit(1)
 
 
-def _rifiuto(status, data):
-    """True per trattare quasi ogni risposta/errore come rifiuto (utile per trigger VPN)."""
-    if status in (403, 429, 503):
+def _da_sospendere(status, data):
+    if status != 200:
         return True
     msg = str(data).lower()
-    if any(k in msg for k in ("blocked", "anti-bot", "captcha", "rate limit", "request failed", "timeout")):
-        return True
-    return re.search(r"\bhttp (403|429)\b", msg) is not None
+    return any(k in msg for k in ("error", "timeout", "unavailable", "failed"))
 
 
 def _scegli_vpn():
-    """Avvia il motore con il primo server VPN che porta al sito.
-    Su 403/429/503/anti-bot sospende l'IP per 24h e passa al prossimo server."""
-    visto_rifiuto = False
+    visto_pausa = False
     for p in vpn_riserva.collegamenti(MAX_VPN):
         _avvia_motore(p)
         try:
@@ -202,19 +184,17 @@ def _scegli_vpn():
         if st == 200:
             print(f"Uso la VPN {vpn_riserva.in_uso()}", flush=True)
             return True
-        if _rifiuto(st, d):
-            visto_rifiuto = True
-            segna_blocco()
-            vpn_riserva.sospendi()  # sospende l'IP VPN in uso per ORE_SOSPENSIONE (24h)
-            print(f"  VPN {vpn_riserva.in_uso()}: rifiuto ({st}), sospesa 24h; provo la prossima.", flush=True)
+        if _da_sospendere(st, d):
+            visto_pausa = True
+            segna_pausa()
+            vpn_riserva.sospendi()
+            print(f"  VPN {vpn_riserva.in_uso()}: risposta {st}, sospesa; provo la prossima.", flush=True)
             continue
-        print(f"  VPN {vpn_riserva.in_uso()}: errore di rete ({str(d)[:120]}), provo la prossima.", flush=True)
-    return False if visto_rifiuto else None
+        print(f"  VPN {vpn_riserva.in_uso()}: risposta non valida ({str(d)[:120]}), provo la prossima.", flush=True)
+    return False if visto_pausa else None
 
 
 def start_api_server():
-    """Si parte con la connessione diretta. La VPN è solo una riserva per quando la diretta
-    non arriva al sito (errore di rete); se il sito rifiuta (anti-bot) ci si ferma: niente VPN per aggirarlo."""
     if not os.path.exists(SERVER_SCRIPT):
         print("ERRORE: scraper_engine/run.py non trovato, nessun aggiornamento.", flush=True)
         sys.exit(1)
@@ -231,11 +211,11 @@ def start_api_server():
     if st == 200:
         print("Server API pronto (connessione diretta)!", flush=True)
         return
-    if _rifiuto(st, d):
-        segna_blocco()
-        print(f"Rifiuto/blocco rilevato ({st}): provo comunque la VPN di riserva.", flush=True)
+    if _da_sospendere(st, d):
+        segna_pausa()
+        print(f"Risposta {st} in diretta: provo la VPN di riserva.", flush=True)
     else:
-        print(f"La connessione diretta non arriva al sito ({str(d)[:120]}): provo la VPN di riserva.", flush=True)
+        print(f"Connessione diretta non disponibile ({str(d)[:120]}): provo la VPN di riserva.", flush=True)
     esito = _scegli_vpn()
     if esito:
         print("Server API pronto!", flush=True)
@@ -246,8 +226,6 @@ def start_api_server():
 
 
 def _cambia_connessione():
-    """Errore di rete durante il giro: dalla diretta si passa alla VPN, da un server spento al successivo, finiti i
-    server si torna alla diretta. Mai dopo un rifiuto del sito (quello ferma il giro in api_get)."""
     global cambi
     if PROXY_FISSO or cambi >= MAX_CAMBI:
         return False
@@ -256,12 +234,12 @@ def _cambia_connessione():
         vpn_riserva.sospendi()
         print(f"La VPN {vpn_riserva.in_uso()} non risponde più ({cambi}/{MAX_CAMBI}).", flush=True)
     else:
-        print(f"Connessione diretta: errore di rete, provo la VPN ({cambi}/{MAX_CAMBI}).", flush=True)
+        print(f"Connessione diretta: cambio verso VPN ({cambi}/{MAX_CAMBI}).", flush=True)
     esito = _scegli_vpn()
     if esito:
         return True
     if esito is False:
-        return False                     # il sito rifiuta: ci si ferma
+        return False
     print("Nessuna VPN utilizzabile: torno alla connessione diretta.", flush=True)
     _avvia_motore(None)
     return True
@@ -274,12 +252,12 @@ def api_get(path):
         print("Pausa di 2 minuti ogni 40 pagine...", flush=True)
         time.sleep(120)
     else:
-        time.sleep(random.uniform(30.0, 60.0))      # si va piano: un giro completo può durare più giorni
+        time.sleep(random.uniform(30.0, 60.0))
     if req_count % 10 == 0:
-        if blocco_altrove():
-            print("Il sito ha rifiutato un'altra regione: mi fermo anch'io.", flush=True)
+        if pausa_altrove():
+            print("Pausa rilevata su un'altra regione: mi fermo anch'io.", flush=True)
             return None, True
-    conn = None     # dopo una pausa così lunga il motore ha già chiuso la connessione
+    conn = None
     for tentativo in range(3):
         try:
             if conn is None:
@@ -292,14 +270,14 @@ def api_get(path):
                 return data, False
             print(f"DEBUG HTTP {resp.status} su {path}: {str(data)[:200]}", flush=True)
             if resp.status in (400, 404):
-                # luogo che il sito non conosce o combinazione che non accetta (es. affitto + new_builds):
-                # si salta come una ricerca vuota (non è un errore di rete né un blocco)
                 return {"results": [], "richiesta_non_valida": True}, False
-            if _rifiuto(resp.status, data):
-                segna_blocco()
+            if _da_sospendere(resp.status, data):
+                segna_pausa()
+                if vpn_riserva.in_uso():
+                    vpn_riserva.sospendi()
                 return None, True
-            # errore di rete del motore (timeout, server spento): si cambia connessione e si riprova
             if resp.status == 502 and _cambia_connessione():
+                conn = None
                 continue
         except Exception as e:
             print(f"DEBUG ERRORE su {path}: {e}", flush=True)
@@ -307,6 +285,7 @@ def api_get(path):
             if tentativo and _cambia_connessione():
                 continue
     return None, False
+
 
 def load_lookups():
     cities_by_prov = {}
@@ -327,8 +306,6 @@ def load_lookups():
 
     return cities_by_prov, zones_by_city
 
-# Con una regione della lista i file vanno sempre nella sua cartella: il workflow salva solo
-# immobiliare/<regione>/ e il controllo dei rimossi guarda solo lì.
 REGION_FOLDER = safe_name(REGIONI[0][0]) if match_reg else None
 
 def _fold(t):
@@ -337,10 +314,6 @@ def _fold(t):
     return " ".join(re.sub(r"[^0-9a-z]+", " ", t).split())
 
 def chiave_regione(nome):
-    """Il nome di una regione -> la sua chiave region:<id>, chiesta all'autocomplete del motore.
-    Cercando per nome il motore preferisce un comune omonimo alla regione ("Molise" e' anche un
-    comune in provincia di Campobasso): con il nome il giro guardava solo quel comune e segnava
-    come rimossi gli annunci del resto della regione."""
     d, _ = api_get(f"/locations/autocomplete?query={urllib.parse.quote(nome)}&limit=20")
     for r in (d or {}).get("results") or []:
         if r.get("type") == "region" and r.get("id") and _fold(nome) in {_fold(r.get("name")), _fold((r.get("slug") or "").replace("_", " "))}:
@@ -350,8 +323,6 @@ def chiave_regione(nome):
 _chiavi_provincia = {}
 
 def chiave_provincia(nome, chiave_reg):
-    """Nome di una provincia (come in tutti_i_comuni_immobiliare.txt) -> region:<id>/province:<id>.
-    Per nome il motore preferisce il comune omonimo ("Salerno" città, non la provincia)."""
     if nome in _chiavi_provincia:
         return _chiavi_provincia[nome]
     k = None
@@ -366,15 +337,12 @@ def chiave_provincia(nome, chiave_reg):
     return k
 
 def stessa_regione(nome_api, nome_job):
-    """'Friuli Venezia Giulia' = 'Friuli-Venezia Giulia', "Valle d'Aosta/Vallée d'Aoste" = "Valle d'Aosta" """
     a, b = _fold(str(nome_api or "").split("/")[0]), _fold(nome_job)
     return bool(a) and (a == b or a.startswith(b) or b.startswith(a))
 
 scartati_altre_regioni = 0
 
 def inserzionista(it):
-    """Privato / Costruttore / Agenzia dal campo agency dei risultati (vuoto = privato).
-    Il filtro private_only del sito (noAgenzie) esclude le agenzie ma non le imprese edili."""
     ag = it.get("agency") or {}
     if not ag or not (ag.get("name") or ag.get("id") or ag.get("link")):
         return "Costruttore" if it.get("is_project") else "Privato", ""
@@ -392,7 +360,6 @@ _PROPRIETA = [
 ]
 
 def proprieta_da_testo(it):
-    """Tipo di proprietà scritto nel titolo o nella descrizione; vuoto = non indicato nel testo."""
     t = " ".join(str(it.get(k) or "") for k in ("title", "caption", "description"))
     for nome, rx in _PROPRIETA:
         for m in re.finditer(rx, t, re.I):
@@ -400,8 +367,6 @@ def proprieta_da_testo(it):
                 return nome
     return ""
 
-# Anno o decennio scritto vicino alla parola giusta, nella stessa frase. Un anno preciso resta "1965",
-# un decennio ("anni '60", "anni sessanta", "1960s") diventa "1960-1969".
 _LETTERE = {"venti": 20, "trenta": 30, "quaranta": 40, "cinquanta": 50, "sessanta": 60, "settanta": 70,
             "ottanta": 80, "novanta": 90, "duemila": 2000}
 _NO_UNITA = r"(?!\d|\s*(?:€|euro|m2|mq|m²|sqm|metri))"
@@ -413,16 +378,12 @@ _RX_COSTR = re.compile(r"\b(?:costruit\w+|edificat\w+|anno\s+(?:di\s+)?costruzio
                        r"year\s+of\s+construction|construction\s+year|dating\s+(?:back|from))\b(?P<mezzo>[^.;\n\d]{0,30}?)" + _QUANDO, re.I)
 _RX_RISTR = re.compile(r"\b(?:ristrutturat\w+|ristrutturazione|rinnovat\w+|renovat\w+|refurbish\w+|restructured)\b"
                        r"(?P<mezzo>[^.;\n\d]{0,35}?)" + _QUANDO, re.I)
-# "palazzina anni '60", "stabile degli anni settanta", "1960s building": solo decenni, senza la parola "costruito"
 _RX_EDIFICIO = re.compile(r"\b(?:palazz\w+|stabile|edificio|immobile|condominio|fabbricato|casa|villa|villetta|building|house|property)\b"
                           r"(?P<mezzo>[^.;,\n\d]{0,20}?)(?=anni\b|the\b|[12]\d\d0['’]?s\b)" + _QUANDO, re.I)
 _RX_EDIFICIO_ING = re.compile(r"\b(?P<ing>1[5-9]\d0|20[012]0)['’]?s\s+(?:\w+\s+)?(?:building|house|villa|property|condominium|block)\b", re.I)
 _ALTRO = re.compile(r"ristruttur|rinnov|renovat|refurbish|restructur|costru|built|construct", re.I)
 
 def anni_da_testo(it):
-    """(costruzione, ristrutturazione) se scritti nella descrizione, altrimenti vuoti. Il titolo non si legge:
-    contiene la via ("via San Giovanni 80"). NB: nei risultati di ricerca i privati non hanno la descrizione,
-    quindi qui restano vuoti; servono solo se un giorno si aprono le schede."""
     t = str(it.get("description") or "")
     oggi = date.today().year
     def valore(m, ristr):
@@ -432,7 +393,6 @@ def anni_da_testo(it):
             return a, str(a)
         n = _LETTERE[g["lett"].lower()] if g.get("lett") else int(g.get("dec") or g.get("ing") or g.get("ing2"))
         if n < 100:
-            # '30-'90 = Novecento; '00 = Duemila; '10 e '20 sono recenti solo per una ristrutturazione
             n += 2000 if n == 0 or (ristr and n <= 20) else 1900
         return n, f"{n}-{n + 9}"
     def cerca(rxs, minimo, massimo, ristr):
@@ -451,7 +411,6 @@ def ha_privati(res):
     return any(inserzionista(x)[0] == "Privato" for x in res or [])
 
 def da_tenere(it):
-    """Solo privati; le aste restano (vendite giudiziarie, il filtro sui privati non le riguarda)."""
     return it.get("contract") == "auction" or inserzionista(it)[0] == "Privato"
 
 def save_results_grouped(results, run_ids, f_run, tag=None):
@@ -459,12 +418,8 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
     grouped = {}
     for it in results:
         aid = str(it.get("id", ""))
-        if not aid:
+        if not aid or not da_tenere(it):
             continue
-        if not da_tenere(it):
-            continue
-        # le ricerche per zona possono sconfinare (es. "Parco Nazionale d'Abruzzo" dal Molise):
-        # un annuncio di un'altra regione lo salva il job di quella regione, non questo
         if REGION_FOLDER and not stessa_regione((it.get("location") or {}).get("region"), REGIONI[0][0]):
             scartati_altre_regioni += 1
             continue
@@ -493,7 +448,6 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
                     if r:
                         while len(r) < len(HEADER):
                             r.append("")
-                        # anche le righe vecchie passano dalla traduzione (file salvati in inglese)
                         local_db[str(r[0])] = traduci_riga(r[:len(HEADER)], COL)
 
         for it in items:
@@ -526,8 +480,6 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
                 loc.get("street_number") or civico(it.get("title"), loc.get("address")),
                 loc.get("latitude"), loc.get("longitude"), ph, it.get("link"),
                 it.get("photo"), "Attivo", primo, OGGI,
-                # A_reddito e Proprieta vengono da ricerche a parte: resta quello già trovato
-                # senza descrizione nel risultato si tiene quello già letto
                 proprieta_da_testo(it) or (vecchio[COL["Proprieta"]] if vecchio else ""),
                 vecchio[COL["A_reddito"]] if vecchio else "",
                 "Sì" if it.get("is_luxury") else "",
@@ -538,7 +490,7 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
                 {True: "Sì", False: "No"}.get(it.get("has_lift"), ""), it.get("garage") or "",
                 data_asta(it.get("main_features")) or (vecchio[COL["Data_asta"]] if vecchio else ""),
             ]
-            traduci_riga(local_db[aid], COL)   # tipologia, categoria, piano, titolo in italiano
+            traduci_riga(local_db[aid], COL)
             if tag:
                 local_db[aid][COL[tag[0]]] = tag[1]
 
@@ -548,14 +500,10 @@ def save_results_grouped(results, run_ids, f_run, tag=None):
             w.writerows(local_db.values())
 
     return nuovi
-# Modalità del giro:
-#   rapido:   le prime pagine, dove il sito mette i privati pubblicati per ultimi, finché ci sono novità.
-#             Prende gli annunci nuovi; i cambi di prezzo degli annunci vecchi li vede il giro completo.
-#   completo: prima il rapido (se manca da 20 ore), poi tutte le pagine dei privati, la ricerca "a reddito" e,
-#             a fine giro, i rimossi. Se il tempo finisce riprende da dov'era.
+
 MODALITA = (os.environ.get("MODALITA") or "completo").strip().lower()
-PAGINE_SENZA_NOVITA = 2      # nel rapido ci si ferma dopo 2 pagine di fila senza novità
-PAGINE_MAX_PRIMA = 5         # e a pagina 5 se la regione non ha mai finito un completo: lì sarebbe tutto "nuovo"
+PAGINE_SENZA_NOVITA = 2
+PAGINE_MAX_PRIMA = 5
 ORE_TRA_RAPIDI = 20
 
 def manca_da(ultimo_avvistamento, giorni):
@@ -565,7 +513,6 @@ def manca_da(ultimo_avvistamento, giorni):
         return True
 
 def giro_in_corso():
-    """True se c'è un giro completo a metà iniziato con le regole attuali."""
     if not os.path.exists(STATE_FILE):
         return False
     with open(STATE_FILE, encoding="utf-8") as f:
@@ -595,7 +542,6 @@ def rapido_recente():
     return fatto is not None and ore_da(fatto) < ORE_TRA_RAPIDI
 
 def annunci_noti(rname):
-    """ID -> prezzo degli annunci già salvati per la regione (per riconoscere le novità nel giro rapido)."""
     noti = {}
     for root, _, files in os.walk(os.path.join(ANNUNCI_DIR, safe_name(rname))):
         for fn in files:
@@ -606,71 +552,70 @@ def annunci_noti(rname):
     return noti
 
 def giro_rapido(rname, rkey):
-    """True se è arrivato in fondo, False se si è fermato (blocco o tempo finito)."""
-    fatto, riprendi = leggi_rapido()     # riprendi: categoria -> pagina a cui si era interrotta
+    fatto, riprendi = leggi_rapido()
     pagine_max = 80 if ultimo_completo() else PAGINE_MAX_PRIMA
     noti = annunci_noti(rname)
-    # con un giro completo a metà, gli annunci visti qui contano anche per quello (o a fine giro
-    # quelli nuovi risulterebbero rimossi)
     f_visti = open(RUN_IDS_FILE, "a", encoding="utf-8") if giro_in_corso() else open(os.devnull, "w")
     visti = set()
-    pagine = nuovi = cambi = 0
+    pagine = nuovi = modificati = 0
     print(f"AGGIORNAMENTO RAPIDO {rname} ({rkey}): {len(noti)} annunci già salvati", flush=True)
-    for co in CONTRATTI:
-        for ca in CATEGORIE:
-            extra = "" if co == "auction" else "&private_only=true&exclude_auctions=true"
-            senza = 0
-            chiave = f"{co}|{ca}"
-            for pg in range(1, 81):
-                if time.time() - START_TIME > MAX_RUNTIME_SEC:
-                    print("Tempo finito.", flush=True)
-                    riprendi[chiave] = max(pg, riprendi.get(chiave, 0))
-                    salva_rapido(fatto, riprendi)
-                    return False
-                d, blk = api_get(f"/properties/search?location={urllib.parse.quote(rkey)}&contract={co}"
-                                 f"&category={ca}{extra}&page={pg}")
-                if blk:
-                    print("PAUSA ANTI-BOT: salvato quello che c'era, si riprova al prossimo giro.", flush=True)
-                    riprendi[chiave] = max(pg, riprendi.get(chiave, 0))
-                    salva_rapido(fatto, riprendi)
-                    return False
-                if d is None:
-                    print(f"ERRORE su {co}/{ca} pagina {pg}: passo alla categoria successiva.", flush=True)
-                    riprendi[chiave] = max(pg, riprendi.get(chiave, 0))
-                    break
-                res = d.get("results") or []
-                if not res:
+    try:
+        for co in CONTRATTI:
+            for ca in CATEGORIE:
+                extra = "" if co == "auction" else "&private_only=true&exclude_auctions=true"
+                senza = 0
+                chiave = f"{co}|{ca}"
+                pg = 0
+                for pg in range(1, 81):
+                    if time.time() - START_TIME > MAX_RUNTIME_SEC:
+                        print("Tempo finito.", flush=True)
+                        riprendi[chiave] = max(pg, riprendi.get(chiave, 0))
+                        salva_rapido(fatto, riprendi)
+                        return False
+                    d, blk = api_get(f"/properties/search?location={urllib.parse.quote(rkey)}&contract={co}"
+                                     f"&category={ca}{extra}&page={pg}")
+                    if blk:
+                        print("PAUSA: salvato quello che c'era, si riprova al prossimo giro.", flush=True)
+                        riprendi[chiave] = max(pg, riprendi.get(chiave, 0))
+                        salva_rapido(fatto, riprendi)
+                        return False
+                    if d is None:
+                        print(f"ERRORE su {co}/{ca} pagina {pg}: passo alla categoria successiva.", flush=True)
+                        riprendi[chiave] = max(pg, riprendi.get(chiave, 0))
+                        break
+                    res = d.get("results") or []
+                    if not res:
+                        riprendi.pop(chiave, None)
+                        break
+                    pagine += 1
+                    novita = 0
+                    for it in res:
+                        if not da_tenere(it):
+                            continue
+                        aid = str(it.get("id", ""))
+                        prezzo = str((it.get("price") or {}).get("amount") or "")
+                        if aid not in noti:
+                            novita += 1; nuovi += 1
+                        elif prezzo and prezzo != noti[aid]:
+                            novita += 1; modificati += 1
+                        noti[aid] = prezzo or noti.get(aid, "")
+                    save_results_grouped(res, visti, f_visti)
+                    if co != "auction" and not ha_privati(res):
+                        break
+                    senza = 0 if novita else senza + 1
+                    if pg >= riprendi.get(chiave, 0) and (senza >= PAGINE_SENZA_NOVITA or pg >= pagine_max):
+                        break
+                    if pg >= (d.get("total_pages") or 1):
+                        break
+                if d is not None:
                     riprendi.pop(chiave, None)
-                    break
-                pagine += 1
-                novita = 0
-                for it in res:
-                    if not da_tenere(it):
-                        continue
-                    aid = str(it.get("id", ""))
-                    prezzo = str((it.get("price") or {}).get("amount") or "")
-                    if aid not in noti:
-                        novita += 1; nuovi += 1
-                    elif prezzo and prezzo != noti[aid]:
-                        novita += 1; cambi += 1
-                    noti[aid] = prezzo or noti.get(aid, "")
-                save_results_grouped(res, visti, f_visti)
-                if co != "auction" and not ha_privati(res):
-                    break       # finiti i privati: da qui in poi il sito mette solo agenzie
-                senza = 0 if novita else senza + 1
-                # una categoria interrotta si rilegge almeno fino a dov'era arrivata, anche se le prime pagine sono note
-                if pg >= riprendi.get(chiave, 0) and (senza >= PAGINE_SENZA_NOVITA or pg >= pagine_max):
-                    break
-                if pg >= (d.get("total_pages") or 1):
-                    break
-            if d is not None:
-                riprendi.pop(chiave, None)
-            print(f"{rname} [{co}/{ca}] rapido: fino a pagina {pg}", flush=True)
-    print(f"AGGIORNAMENTO RAPIDO TERMINATO: {pagine} pagine, {nuovi} annunci nuovi, {cambi} cambi di prezzo"
-          f" | annunci di altre regioni scartati: {scartati_altre_regioni}", flush=True)
-    f_visti.close()
-    salva_rapido(datetime.now(timezone.utc), riprendi)
-    return True
+                print(f"{rname} [{co}/{ca}] rapido: fino a pagina {pg}", flush=True)
+        print(f"AGGIORNAMENTO RAPIDO TERMINATO: {pagine} pagine, {nuovi} annunci nuovi, {modificati} cambi di prezzo"
+              f" | annunci di altre regioni scartati: {scartati_altre_regioni}", flush=True)
+        salva_rapido(datetime.now(timezone.utc), riprendi)
+        return True
+    finally:
+        f_visti.close()
 
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
@@ -679,8 +624,6 @@ def main():
         print(f"{motivo}: nessuna richiesta.", flush=True)
         return
     completo = MODALITA != "rapido"
-    # mirato: del completo fa solo le ricerche in più (a reddito, tipo di proprietà), senza rileggere gli annunci né
-    # segnare i rimossi. Ha un avanzamento suo e non tocca quello del completo.
     mirato = MODALITA == "mirato"
     stato = MIRATO_FILE if mirato else STATE_FILE
     print(f"Modalità: {'mirato' if mirato else 'completo' if completo else 'rapido'}", flush=True)
@@ -703,7 +646,6 @@ def main():
         with open(STATE_FILE, "w", encoding="utf-8") as f:
             f.write(VERSIONE_GIRO + "\n")
     done_nodes = set(l.strip() for l in open(stato, encoding="utf-8")) if completo and os.path.exists(stato) else set()
-    # nel rapido i file di stato del giro completo non si aprono (né si creano)
     f_state = open(stato, "a", encoding="utf-8") if completo else open(os.devnull, "w")
 
     con_ids = completo and not mirato
@@ -711,7 +653,6 @@ def main():
     f_run = open(RUN_IDS_FILE, "a", encoding="utf-8") if con_ids else open(os.devnull, "w")
 
     interrupted = False
-    # "@ricerca|pagina|totale": pagina da cui riprendere una ricerca lasciata a metà
     a_meta = {}
     for riga in open(stato, encoding="utf-8") if completo and os.path.exists(stato) else []:
         if riga.startswith("@"):
@@ -724,12 +665,11 @@ def main():
     def fine():
         return " (interrotto, nessun'altra richiesta)" if interrupted else ""
 
-    totali = {}      # (contratto, categoria) -> totale della regione senza filtri in più
+    totali = {}
 
     def scrape_node(label, loc_key, contr, cat, level="region", speciale=None):
-        """speciale: (filtro, colonna, valore) di RICERCHE_SPECIALI, o None per il giro normale"""
         nonlocal interrupted
-        if interrupted:         # dopo un blocco o un errore non si fanno altre richieste
+        if interrupted:
             return 0
         if basta():
             interrupted = True
@@ -762,14 +702,14 @@ def main():
                 qp = f"/properties/search?location={urllib.parse.quote(loc_key)}&contract={contr}&category={cat}{extra}&page={pg}"
                 dp, blk = api_get(qp)
                 if blk:
-                    print("PAUSA ANTI-BOT: salvataggio progressi parziali e chiusura pulita.", flush=True)
+                    print("PAUSA: salvataggio progressi parziali e chiusura pulita.", flush=True)
                     interrupted = True
                     return n_new
                 if dp is None:
                     print(f"ERRORE pagina {pg} di {node_id}: interrompo, il nodo si rifà al prossimo giro.", flush=True)
                     interrupted = True
                     return n_new
-                tp = dp.get("total_pages") or tp      # la lista può allungarsi tra un pezzo e l'altro
+                tp = dp.get("total_pages") or tp
                 if dp.get("results"):
                     n_new += save_results_grouped(dp["results"], run_ids, f_run, tag)
                 if privati and not ha_privati(dp.get("results")):
@@ -784,24 +724,21 @@ def main():
             return n_new
 
         if node_id in a_meta:
-            # si rilegge anche l'ultima pagina vista: con gli annunci nuovi le pagine scorrono in avanti
             pag, tp = a_meta[node_id]
             return leggi_pagine(max(2, pag - 1), tp, 0)
 
         d1, blk = api_get(q1)
         if blk:
-            print("PAUSA ANTI-BOT: salvataggio progressi parziali e chiusura pulita.", flush=True)
+            print("PAUSA: salvataggio progressi parziali e chiusura pulita.", flush=True)
             interrupted = True
             return 0
 
         if d1 is None:
-            # errore (timeout, 429, risposta non valida): il nodo NON è fatto, si riprova al prossimo giro
             print(f"ERRORE su {node_id}: interrompo per non segnare annunci come rimossi.", flush=True)
             interrupted = True
             return 0
 
         if speciale and level == "region" and d1.get("results"):
-            # se il totale non cala, il sito sta ignorando il filtro: non si segna niente
             if (contr, cat) not in totali:
                 d0, blk = api_get(q1.replace("&" + speciale[0], ""))
                 if blk or d0 is None:
@@ -813,7 +750,6 @@ def main():
                 fatto()
                 return 0
 
-        # private_only non toglie le agenzie: le mette dopo i privati. Prima pagina senza privati = finiti.
         if not d1.get("results") or (privati and not ha_privati(d1["results"])):
             fatto()
             return 0
@@ -821,32 +757,29 @@ def main():
         tp = d1.get("total_pages") or 1
         dividi = tp >= 80
         if dividi and privati:
-            # il totale comprende le agenzie: si divide solo se anche l'ultima pagina ha ancora privati
             d80, blk = api_get(q1[:-1] + "80")
             if blk or d80 is None:
-                print(f"{'PAUSA ANTI-BOT' if blk else 'ERRORE'} su {node_id} pagina 80: interrompo.", flush=True)
+                print(f"{'PAUSA' if blk else 'ERRORE'} su {node_id} pagina 80: interrompo.", flush=True)
                 interrupted = True
                 return 0
             dividi = ha_privati(d80.get("results"))
         if dividi:
             sub, diviso = 0, True
             if level == "region" and province_della_regione(label):
-                # le province dal nostro elenco, ognuna con la sua chiave (le "zone" del sito per una regione
-                # sono senza chiave e mescolano province e aree come "Penisola Sorrentina" o "Parco Nazionale")
                 for pn in province_della_regione(label):
                     if interrupted:
                         break
                     pk = chiave_provincia(pn, loc_key)
                     if pk:
                         sub += scrape_node(pn, pk, contr, cat, "province", speciale)
-                    else:   # provincia non trovata: si va direttamente sui suoi comuni
+                    else:
                         sub += sum(scrape_node(cn, ck, contr, cat, "city", speciale) for cn, ck in cities_by_prov[pn])
             elif level == "province" and label in cities_by_prov:
                 sub = sum(scrape_node(cn, ck, contr, cat, "city", speciale) for cn, ck in cities_by_prov[label])
             elif level == "city" and loc_key in zones_by_city:
                 sub = sum(scrape_node(zn, zk, contr, cat, "zone", speciale) for zn, zk in zones_by_city[loc_key])
             else:
-                diviso = False      # non si può dividere oltre: si leggono le 80 pagine disponibili
+                diviso = False
 
             if interrupted:
                 return sub
@@ -862,7 +795,6 @@ def main():
             for rname, rkey in REGIONI:
                 k = rkey if rkey.startswith("region:") else chiave_regione(rname)
                 if not k:
-                    # senza chiave non si sa cosa si sta cercando: meglio non toccare niente
                     print(f"ERRORE: chiave della regione {rname} non trovata, nessun aggiornamento.", flush=True)
                     sys.exit(1)
                 regioni_chiave.append((rname, k))
@@ -871,10 +803,10 @@ def main():
             for rname, rkey in REGIONI:
                 giro_rapido(rname, rkey)
             return
-        if match_reg and not mirato and not PAGINE_MAX and not rapido_recente():      # a pezzi: il rapido lo fa l'altro giro
+        if match_reg and not mirato and not PAGINE_MAX and not rapido_recente():
             if not giro_rapido(*REGIONI[0]):
                 return
-            with open(RUN_IDS_FILE, encoding="utf-8") as f:     # quelli visti dal rapido contano anche per il completo
+            with open(RUN_IDS_FILE, encoding="utf-8") as f:
                 run_ids.update(l.strip() for l in f)
         print(f"Avvio aggiornamento annunci privati su {REGIONI} (già visti nel ciclo: {len(run_ids)})...", flush=True)
         for rname, rkey in REGIONI:
@@ -886,10 +818,9 @@ def main():
                     print(f"{rname} ({rkey}) [{co}/{ca}]: +{n} nuovi annunci{fine()}", flush=True)
                 if interrupted:
                     break
-            # a reddito e tipo di proprietà
             for filtro, colonna, valore, contratti, cats in RICERCHE_SPECIALI:
                 if mirato and colonna == "A_reddito" and os.path.exists(COMPLETO_FILE):
-                    continue        # regioni con il completo finito prima del 24/12/2026: "a reddito" c'è già
+                    continue
                 for co in (c for c in contratti if c in CONTRATTI):
                     for ca in cats:
                         if interrupted:
@@ -902,8 +833,6 @@ def main():
         if mirato and not interrupted:
             f_state.write(f"FATTO|{OGGI}\n")
             print("GIRO MIRATO TERMINATO!", flush=True)
-        f_state.close()
-        f_run.close()
         if mirato:
             return
 
@@ -915,13 +844,9 @@ def main():
                 for fn in files:
                     if fn.endswith(".csv"):
                         with open(os.path.join(root, fn), encoding="utf-8-sig") as f:
-                            # solo privati e aste: le righe di agenzie (o senza inserzionista, salvate prima
-                            # di saperlo) non si cercano più e falserebbero il confronto
                             attivi_prima += sum(1 for r in csv.reader(f, delimiter=";") if len(r) > 25 and r[25] == "Attivo"
                                                 and ((ASTE and r[1] == "Asta") or (len(r) > COL["Inserzionista"] and r[COL["Inserzionista"]] == "Privato")))
             visti = len(run_ids)
-            # se in questo giro si è visto meno della metà degli annunci attivi, è quasi sempre un blocco
-            # o un errore del sito, non una vendita in massa: non si segna niente come rimosso
             if attivi_prima >= 20 and visti < attivi_prima * 0.5:
                 print(f"ATTENZIONE: visti {visti} annunci su {attivi_prima} attivi: salto la marcatura dei rimossi.", flush=True)
                 scan_dir = None
@@ -933,7 +858,6 @@ def main():
                     with open(fp, encoding="utf-8-sig") as f:
                         rows = list(csv.reader(f, delimiter=";"))
                     changed = False
-                    # agenzie e costruttori salvati prima: si tolgono (restano nella storia della repo)
                     tenute = [r for r in rows[1:] if r and (r[0] in run_ids or r[1] in ("Asta", "auction")
                               or (len(r) > COL["Inserzionista"] and r[COL["Inserzionista"]] == "Privato"))]
                     if len(tenute) < len(rows) - 1:
@@ -947,8 +871,6 @@ def main():
                         if not ASTE and r[1] in ("Asta", "auction"):
                             continue
                         if len(r) > 25 and r[0] not in run_ids and r[25] == "Attivo":
-                            # aste: l'elenco del sito cambia ordine durante la lettura e qualcuna sfugge a un
-                            # giro; si segna rimossa solo se manca da almeno 8 giorni (due giri settimanali)
                             if r[1] in ("Asta", "auction") and not manca_da(r[27] if len(r) > 27 else "", 8):
                                 continue
                             r[25] = f"Rimosso ({OGGI})"
@@ -972,6 +894,8 @@ def main():
         else:
             print("Giro interrotto: riprende da qui al prossimo avvio." if interrupted else "Sessione completata per l'area richiesta.", flush=True)
     finally:
+        f_state.close()
+        f_run.close()
         _ferma_motore()
 
 if __name__ == "__main__":
