@@ -1,13 +1,11 @@
 name: Annunci - giro rapido
 
-# Annunci nuovi: tutte le regioni ogni giorno, una alla volta. Riparte ogni 6 ore solo per quelle rimaste indietro
+# Annunci nuovi: tutte le regioni ogni notte, una alla volta. Il secondo orario riparte solo per quelle rimaste indietro
 # (blocco del sito, errori): chi ha già il rapido nelle ultime 20 ore viene saltato.
 on:
   schedule:
-    - cron: '47 4 * * *'
-    - cron: '47 10 * * *'
-    - cron: '47 16 * * *'
-    - cron: '47 22 * * *'
+    - cron: '47 0 * * *'     # 1:47 in Italia (2:47 con l'ora legale): tutte le regioni
+    - cron: '47 3 * * *'     # 4:47: riserva, solo le regioni rimaste indietro
   workflow_dispatch:
     inputs:
       regione:
