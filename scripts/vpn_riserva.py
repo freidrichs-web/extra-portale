@@ -1,6 +1,6 @@
 """Connessione di riserva: i server VPN pubblici di VPN Gate (https://www.vpngate.net), al posto dei vecchi proxy.
-Viene usata come riserva quando la connessione diretta non basta o viene bloccata.
-La sospensione dell'IP VPN è gestita dal chiamante (es. su 403, 429, 503 o anti-bot), non incondizionatamente dopo yield.
+Viene usata come riserva quando la connessione diretta non risponde o richiede rotazione.
+La sospensione dell'IP VPN è gestita dal chiamante, non incondizionatamente dopo yield.
 
 Nella VPN passa solo il traffico del motore: un piccolo proxy locale (127.0.0.1) esce dal tunnel, tutto il resto
 (git, GitHub, pip) continua sulla connessione normale. Se il tunnel cade le richieste falliscono, non escono in diretta.
@@ -31,9 +31,9 @@ import requests
 
 ELENCO = "https://www.vpngate.net/api/iphone/"
 SCHEDA = "tunriserva"
-TABELLA = "187"               # tabella di instradamento usata solo dal tunnel
-SECONDI_COLLEGAMENTO = 25     # oltre, il server si considera spento
-ORE_SOSPENSIONE = 24          # per i server che non funzionano
+TABELLA = "187"
+SECONDI_COLLEGAMENTO = 25
+ORE_SOSPENSIONE = 24
 
 _stato: dict = {"elenco": None, "guasti": set(), "server": None, "proc": None, "ip": None, "porta": None,
                 "cartella": None, "pronta": None, "id": None, "sospesi": {}, "file": None}
@@ -72,8 +72,6 @@ def _prepara() -> bool:
 
 
 def _configurazione(testo: str) -> str | None:
-    """Dal file del server alla nostra configurazione. Si leggono solo i valori previsti: un file di uno sconosciuto
-    può contenere comandi da eseguire come amministratore. None se manca qualcosa o un valore non è valido."""
     def valore(nome, modello):
         m = re.search(rf"^{nome}[ \t]+({modello})[ \t]*$", testo, re.M)
         return m.group(1) if m else None
@@ -98,10 +96,10 @@ def _configurazione(testo: str) -> str | None:
         pem.append(f"<{nome}>\n{m.group(1).strip()}\n</{nome}>")
     return "\n".join([
         "client", "dev-type tun", f"dev {SCHEDA}", f"proto {proto}", f"remote {ip} {porta}", "nobind",
-        "script-security 0", "route-nopull",       # niente comandi e niente rotte decise dal server
+        "script-security 0", "route-nopull",
         "persist-key", "resolv-retry 0", "connect-retry-max 1", "connect-timeout 10", "ping 10", "ping-exit 60",
         f"data-ciphers AES-256-GCM:AES-128-GCM:{cifra}", f"data-ciphers-fallback {cifra}", f"auth {auth}",
-        'tls-cipher "DEFAULT:@SECLEVEL=0"',        # i certificati di VPN Gate sono vecchi
+        'tls-cipher "DEFAULT:@SECLEVEL=0"',
         "auth-user-pass accesso.txt", "verb 3", *pem, ""])
 
 
@@ -125,7 +123,6 @@ def _leggi_elenco(testo: str) -> list[dict]:
 
 
 def elenco() -> list[dict]:
-    """I server, dal punteggio più alto; caricati una volta per giro (di nuovo se l'elenco non era arrivato)."""
     if not _stato["elenco"]:
         try:
             r = requests.get(ELENCO, timeout=60)
@@ -139,8 +136,6 @@ def elenco() -> list[dict]:
 
 
 def memoria(cartella: str, nome: str) -> None:
-    """Dove si ricordano i server sospesi: si leggono i file .vpn*.txt di tutte le regioni, si scrive solo il proprio.
-    Righe: indirizzo|ora della sospensione."""
     _stato["file"] = os.path.join(cartella, nome)
     limite = datetime.now(timezone.utc) - timedelta(hours=ORE_SOSPENSIONE)
     for fn in os.listdir(cartella):
@@ -158,7 +153,6 @@ def memoria(cartella: str, nome: str) -> None:
 
 
 def sospendi(ip: str | None = None) -> None:
-    """Il server (quello in uso, se non indicato) non funziona: non si riprova per 24 ore."""
     ip = ip or _stato["id"]
     if not ip:
         return
@@ -175,11 +169,11 @@ def _sospeso(ip: str) -> bool:
 
 def _collega(server: dict) -> bool:
     chiudi()
-    cartella = _stato["cartella"] = tempfile.mkdtemp(prefix="vpn_")      # leggibile solo da noi
+    cartella = _stato["cartella"] = tempfile.mkdtemp(prefix="vpn_")
     with open(os.path.join(cartella, "vpn.conf"), "w") as f:
         f.write(server["conf"])
     with open(os.path.join(cartella, "accesso.txt"), "w") as f:
-        f.write("vpn\nvpn\n")                                          # uguali per tutti, pubblicati da VPN Gate
+        f.write("vpn\nvpn\n")
     registro = os.path.join(cartella, "log.txt")
     prima = [] if os.geteuid() == 0 else ["sudo", "-n"]
     with open(registro, "w") as f:
@@ -198,7 +192,6 @@ def _collega(server: dict) -> bool:
     if not m:
         return False
     _stato["ip"] = m.group(1)
-    # solo i pacchetti che partono dall'indirizzo del tunnel passano dalla VPN
     for c in (["sysctl", "-qw", f"net.ipv4.conf.{SCHEDA}.rp_filter=2"],
               ["ip", "route", "replace", "default", "dev", SCHEDA, "table", TABELLA],
               ["ip", "rule", "add", "from", _stato["ip"], "table", TABELLA]):
@@ -208,8 +201,6 @@ def _collega(server: dict) -> bool:
 
 
 def collegamenti(massimo: int):
-    """Prova i server uno alla volta: per ognuno che si collega restituisce l'indirizzo del proxy locale da dare al
-    motore. La sospensione su rifiuto (403/429/anti-bot) è lasciata al chiamante."""
     if not disponibile():
         return
     provati = 0
@@ -219,7 +210,7 @@ def collegamenti(massimo: int):
         if provati >= massimo:
             break
         provati += 1
-        _stato["guasti"].add(s["id"])        # se poi si spegne, si passa ad altri
+        _stato["guasti"].add(s["id"])
         try:
             ok = _collega(s)
         except (OSError, subprocess.SubprocessError):
@@ -256,7 +247,6 @@ def chiudi() -> None:
 atexit.register(chiudi)
 
 
-# ---- proxy locale: riceve le richieste https del motore e le fa uscire dal tunnel ------------------------------------
 def _avvia_proxy_locale() -> int:
     if _stato["porta"] is None:
         s = socket.create_server(("127.0.0.1", 0))
@@ -282,7 +272,7 @@ def _servi(c: socket.socket) -> None:
                     return
                 testa += pezzo
             m = re.match(rb"CONNECT ([A-Za-z0-9.-]+):443 HTTP/1\.[01]\r\n", testa)
-            if not m:                    # solo https: il server VPN non può leggere né cambiare le pagine
+            if not m:
                 c.sendall(b"HTTP/1.1 501 Solo https\r\nContent-Length: 0\r\n\r\n")
                 return
             try:
