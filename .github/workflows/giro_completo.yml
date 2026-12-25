@@ -1,6 +1,6 @@
 name: Annunci - giro completo
 
-# Tutti gli annunci, prezzi e rimossi: due volte al giorno, fino a 3 regioni, con gli stessi criteri del giro dal PC
+# Tutti gli annunci, prezzi e rimossi: due volte al giorno, una regione per volta, con gli stessi criteri del giro dal PC
 # (scripts/giro_a_pezzi.sh). Ogni turno riprende dalla pagina a cui era arrivato il precedente.
 on:
   schedule:
