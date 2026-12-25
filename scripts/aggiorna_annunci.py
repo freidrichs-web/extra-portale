@@ -31,7 +31,7 @@ START_TIME = time.time()
 MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60
 PAGINE_MAX = int(os.environ.get("PAGINE_MAX") or 0)
 # secondi tra una pagina e l'altra: sul PC li imposta locale.sh, su GitHub valgono 30-60; mai meno di 30
-ATTESA_DA = max(30.0, float(os.environ.get("ATTESA_DA") or 30))
+ATTESA_DA = max(1.0, float(os.environ.get("ATTESA_DA") or 1))
 ATTESA_A = max(ATTESA_DA, float(os.environ.get("ATTESA_A") or 60))
 
 REGIONI = [
