@@ -1,0 +1,34 @@
+name: Prova VPN
+# Prova solo il collegamento della VPN: non avvia lo scraper e non contatta il sito degli annunci.
+on:
+  push:
+    branches: [prova-vpn]
+permissions:
+  contents: read
+jobs:
+  prova:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q requests
+      - name: Collegamento
+        env:
+          PYTHONPATH: scripts
+        run: |
+          python -u - <<'EOF'
+          import sys, requests, vpn_riserva as v
+          URL = "https://api.ipify.org"
+          print("IP diretto:", requests.get(URL, timeout=20).text)
+          for p in v.collegamenti(8):
+              n = len(v._stato["guasti"])
+              try:
+                  r = requests.get(URL, proxies={"https": p}, timeout=30)
+                  r.raise_for_status()
+              except requests.RequestException as e:
+                  print(f"Tentativo {n}: collegata, ma non naviga: {e}")
+                  continue
+              print(f"OK al tentativo {n}: {v.in_uso()}, IP {r.text}")
+              sys.exit(0)
+          sys.exit("Nessuna VPN collegata")
+          EOF
