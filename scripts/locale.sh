@@ -16,7 +16,7 @@ a_caso() { echo $(( $1 + RANDOM % ($2 - $1 + 1) )); }
 PAGINE_DA=25; PAGINE_A=35
 PAUSA_DA=${PAUSA_DA:-120}; PAUSA_A=${PAUSA_A:-360}
 # secondi tra una pagina e l'altra, solo sul PC (minimo 30); su GitHub restano 30-60
-export ATTESA_DA=${ATTESA_DA:-30} ATTESA_A=${ATTESA_A:-60}
+export ATTESA_DA=${ATTESA_DA:-1} ATTESA_A=${ATTESA_A:-3}
 export PYTHONUTF8=1
 DATI=private_repo
 SEGNO=immobiliare/.da_salvare        # regione e commit di partenza di un giro non ancora caricato
