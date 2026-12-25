@@ -1,0 +1,56 @@
+name: Crea il server Oracle
+
+# Il server che eseguirà le raccolte: ritenta finché a Milano si libera un posto gratuito, poi si spegne da solo.
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write      # per spegnersi da solo
+  issues: write       # per avvisare
+
+concurrency:
+  group: crea-server-oracle
+  cancel-in-progress: false
+
+jobs:
+  ritenta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      ORACLE_KEY: ${{ secrets.ORACLE_KEY }}
+    steps:
+      - name: Segreti presenti?
+        id: segreti
+        run: |
+          if [ -n "$ORACLE_KEY" ]; then echo "ok=si" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Mancano ancora i segreti ORACLE_*: nessun tentativo."; fi
+      - uses: actions/checkout@v4
+        if: steps.segreti.outputs.ok == 'si'
+      - name: Ritenta
+        id: ritenta
+        if: steps.segreti.outputs.ok == 'si'
+        env:
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_TENANCY: ${{ secrets.ORACLE_TENANCY }}
+          ORACLE_FINGERPRINT: ${{ secrets.ORACLE_FINGERPRINT }}
+          ORACLE_STACK: ocid1.ormstack.oc1.eu-milan-1.amaaaaaa2pe65ayazaoj4j2o6go7b3acrczhi764d4npifzj2zopq6gjkjzq
+          PAUSA_SECONDI: 30
+          ULTIMO_GIORNO: '2027-01-08'
+        run: |
+          pip install -q oci==2.195.1
+          python scripts/crea_server_oracle.py
+      - name: Si spegne
+        if: always() && (steps.ritenta.outputs.esito == 'creato' || steps.ritenta.outputs.esito == 'scaduto' || steps.ritenta.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow disable crea_server_oracle.yml
+      - name: Avvisa
+        if: steps.ritenta.outputs.esito == 'creato'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh issue create --title "Server pronto" --body "Il server runner-1 è stato creato." --assignee "$GITHUB_REPOSITORY_OWNER"
