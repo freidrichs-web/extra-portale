@@ -204,7 +204,7 @@ def _scegli_vpn():
             print(f"Il sito rifiuta anche tramite VPN ({str(d)[:120]}): non provo altri server.", flush=True)
             vpn_riserva.chiudi()
             return False
-        print(f"  VPN {vpn_riserva.in_uso()}: non arriva al sito", flush=True)
+        print(f"  VPN {vpn_riserva.in_uso()}: non arriva al sito, sospesa per 24 ore", flush=True)
     return None
 
 
@@ -214,6 +214,7 @@ def start_api_server():
     if not os.path.exists(SERVER_SCRIPT):
         print("ERRORE: scraper_engine/run.py non trovato, nessun aggiornamento.", flush=True)
         sys.exit(1)
+    vpn_riserva.memoria(DATA_DIR, f".vpn{SUFFIX}.txt")
     if PROXY_FISSO:
         _avvia_motore(PROXY_FISSO)
         print("Server API pronto (proxy dal secret PROXY_ANNUNCI)!", flush=True)
@@ -250,6 +251,7 @@ def _cambia_connessione():
         return False
     cambi += 1
     if vpn_riserva.in_uso():
+        vpn_riserva.sospendi()
         print(f"La VPN {vpn_riserva.in_uso()} non risponde più ({cambi}/{MAX_CAMBI}).", flush=True)
     else:
         print(f"Connessione diretta: errore di rete, provo la VPN ({cambi}/{MAX_CAMBI}).", flush=True)

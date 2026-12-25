@@ -73,7 +73,7 @@ jobs:
             cp -r "./immobiliare/Annunci/$REGIONE" "private_repo/immobiliare/Annunci/"
           fi
           # solo i file di stato di questa regione
-          for t in stato id_giro completo rapido blocco; do
+          for t in stato id_giro completo rapido blocco vpn; do
             f=".${t}_$REGIONE.txt"
             rm -f "private_repo/immobiliare/$f"
             [ -f "./immobiliare/$f" ] && cp -f "./immobiliare/$f" "private_repo/immobiliare/$f"

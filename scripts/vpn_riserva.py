@@ -4,6 +4,7 @@ non si aggira cambiando server: chi usa questo modulo in quel caso si ferma.
 
 Nella VPN passa solo il traffico del motore: un piccolo proxy locale (127.0.0.1) esce dal tunnel, tutto il resto
 (git, GitHub, pip) continua sulla connessione normale. Se il tunnel cade le richieste falliscono, non escono in diretta.
+Un server che non si collega o non arriva al sito resta sospeso per 24 ore, anche nei giri successivi (vedi memoria).
 I server sono di volontari: del loro file si prendono solo indirizzo, cifratura e certificati, mai altri comandi.
 Funziona su Linux con sudo (GitHub Actions, dove openvpn si installa da solo la prima volta che serve). Sul PC Windows
 la riserva non c'è: resta la connessione diretta."""
@@ -24,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -31,9 +33,10 @@ ELENCO = "https://www.vpngate.net/api/iphone/"
 SCHEDA = "tunriserva"
 TABELLA = "187"               # tabella di instradamento usata solo dal tunnel
 SECONDI_COLLEGAMENTO = 25     # oltre, il server si considera spento
+ORE_SOSPENSIONE = 24          # per i server che non funzionano
 
 _stato: dict = {"elenco": None, "guasti": set(), "server": None, "proc": None, "ip": None, "porta": None,
-                "cartella": None, "pronta": None}
+                "cartella": None, "pronta": None, "id": None, "sospesi": {}, "file": None}
 
 
 def _sudo(*comando, timeout=30):
@@ -135,6 +138,41 @@ def elenco() -> list[dict]:
     return _stato["elenco"]
 
 
+def memoria(cartella: str, nome: str) -> None:
+    """Dove si ricordano i server sospesi: si leggono i file .vpn*.txt di tutte le regioni, si scrive solo il proprio.
+    Righe: indirizzo|ora della sospensione."""
+    _stato["file"] = os.path.join(cartella, nome)
+    limite = datetime.now(timezone.utc) - timedelta(hours=ORE_SOSPENSIONE)
+    for fn in os.listdir(cartella):
+        if not (fn.startswith(".vpn") and fn.endswith(".txt")):
+            continue
+        with open(os.path.join(cartella, fn), encoding="utf-8") as f:
+            for riga in f:
+                try:
+                    ip, ora = riga.strip().split("|")
+                    quando = datetime.fromisoformat(ora)
+                    if quando > limite:
+                        _stato["sospesi"][ip] = max(quando, _stato["sospesi"].get(ip, quando))
+                except (ValueError, TypeError):
+                    continue
+
+
+def sospendi(ip: str | None = None) -> None:
+    """Il server (quello in uso, se non indicato) non funziona: non si riprova per 24 ore."""
+    ip = ip or _stato["id"]
+    if not ip:
+        return
+    _stato["sospesi"][ip] = datetime.now(timezone.utc)
+    if _stato["file"]:
+        with open(_stato["file"], "w", encoding="utf-8") as f:
+            f.writelines(f"{i}|{t.isoformat(timespec='seconds')}\n" for i, t in sorted(_stato["sospesi"].items()))
+
+
+def _sospeso(ip: str) -> bool:
+    t = _stato["sospesi"].get(ip)
+    return t is not None and datetime.now(timezone.utc) - t < timedelta(hours=ORE_SOSPENSIONE)
+
+
 def _collega(server: dict) -> bool:
     chiudi()
     cartella = _stato["cartella"] = tempfile.mkdtemp(prefix="vpn_")      # leggibile solo da noi
@@ -171,12 +209,12 @@ def _collega(server: dict) -> bool:
 
 def collegamenti(massimo: int):
     """Prova i server uno alla volta: per ognuno che si collega restituisce l'indirizzo del proxy locale da dare al
-    motore. Se il server non arriva al sito si chiede il successivo, e quello di prima non si riprova in questo giro."""
+    motore. Se il server non arriva al sito si chiede il successivo, e quello di prima resta sospeso."""
     if not disponibile():
         return
     provati = 0
     for s in elenco():
-        if s["id"] in _stato["guasti"]:
+        if s["id"] in _stato["guasti"] or _sospeso(s["id"]):
             continue
         if provati >= massimo:
             break
@@ -187,10 +225,12 @@ def collegamenti(massimo: int):
         except (OSError, subprocess.SubprocessError):
             ok = False
         if not ok:
-            print(f"  VPN {s['nome']}: non si collega", flush=True)
+            print(f"  VPN {s['nome']}: non si collega, sospesa per {ORE_SOSPENSIONE} ore", flush=True)
+            sospendi(s["id"])
             continue
-        _stato["server"] = s["nome"]
+        _stato.update(server=s["nome"], id=s["id"])
         yield f"http://127.0.0.1:{_avvia_proxy_locale()}"
+        sospendi(s["id"])                    # si chiede il successivo: questo non arriva al sito
     chiudi()
 
 
@@ -211,7 +251,7 @@ def chiudi() -> None:
             _sudo("pkill", "-KILL", "-f", os.path.basename(cartella))
     if cartella:
         shutil.rmtree(cartella, ignore_errors=True)
-    _stato.update(server=None, proc=None, ip=None, cartella=None)
+    _stato.update(server=None, id=None, proc=None, ip=None, cartella=None)
 
 
 atexit.register(chiudi)
