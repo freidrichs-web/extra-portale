@@ -30,6 +30,9 @@ OGGI = date.today().isoformat()
 START_TIME = time.time()
 MAX_RUNTIME_SEC = 5 * 3600 + 15 * 60
 PAGINE_MAX = int(os.environ.get("PAGINE_MAX") or 0)
+# secondi tra una pagina e l'altra: sul PC li imposta locale.sh, su GitHub valgono 30-60; mai meno di 30
+ATTESA_DA = max(30.0, float(os.environ.get("ATTESA_DA") or 30))
+ATTESA_A = max(ATTESA_DA, float(os.environ.get("ATTESA_A") or 60))
 
 REGIONI = [
     ("Abruzzo", "Abruzzo"), ("Basilicata", "Basilicata"), ("Calabria", "Calabria"),
@@ -278,7 +281,7 @@ def api_get(path):
         print("Pausa di 2 minuti ogni 40 pagine...", flush=True)
         time.sleep(120)
     else:
-        time.sleep(random.uniform(30.0, 60.0))
+        time.sleep(random.uniform(ATTESA_DA, ATTESA_A))
     if req_count % 10 == 0:
         if pausa_altrove():
             print("Pausa rilevata su un'altra regione: mi fermo anch'io.", flush=True)
