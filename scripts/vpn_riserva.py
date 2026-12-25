@@ -1,10 +1,10 @@
 """Connessione di riserva: i server VPN pubblici di VPN Gate (https://www.vpngate.net), al posto dei vecchi proxy.
-Viene usata come riserva quando la connessione diretta non risponde o richiede rotazione.
-La sospensione dell'IP VPN è gestita dal chiamante, non incondizionatamente dopo yield.
+Viene usata come fallback quando la connessione diretta ha problemi di rete o viene bloccata (403, 429, 503, anti-bot).
+La sospensione per 24 ore su blocco/rifiuto è esposta tramite sospendi(ore=24), così il chiamante può mettere
+in pausa per 24h l'IP bloccato e ruotare al server successivo.
 
 Nella VPN passa solo il traffico del motore: un piccolo proxy locale (127.0.0.1) esce dal tunnel, tutto il resto
 (git, GitHub, pip) continua sulla connessione normale. Se il tunnel cade le richieste falliscono, non escono in diretta.
-Un server che non si collega resta sospeso per 24 ore, anche nei giri successivi (vedi memoria).
 I server sono di volontari: del loro file si prendono solo indirizzo, cifratura e certificati, mai altri comandi.
 Funziona su Linux con sudo (GitHub Actions, dove openvpn si installa da solo la prima volta che serve). Sul PC Windows
 la riserva non c'è: resta la connessione diretta."""
@@ -33,7 +33,9 @@ ELENCO = "https://www.vpngate.net/api/iphone/"
 SCHEDA = "tunriserva"
 TABELLA = "187"
 SECONDI_COLLEGAMENTO = 25
-ORE_SOSPENSIONE = 24
+ORE_SOSPENSIONE = 0          # ore di sospensione per server non raggiungibili; 0 = solo nel giro corrente
+ORE_SOSPENSIONE_BLOCCO = 24  # ore di sospensione quando il sito risponde con 403/429/503/anti-bot
+SITO_NEUTRO = "https://api.ipify.org"   # per capire se il server naviga, senza contattare il sito degli annunci
 
 _stato: dict = {"elenco": None, "guasti": set(), "server": None, "proc": None, "ip": None, "porta": None,
                 "cartella": None, "pronta": None, "id": None, "sospesi": {}, "file": None}
@@ -137,34 +139,48 @@ def elenco() -> list[dict]:
 
 def memoria(cartella: str, nome: str) -> None:
     _stato["file"] = os.path.join(cartella, nome)
-    limite = datetime.now(timezone.utc) - timedelta(hours=ORE_SOSPENSIONE)
+    now = datetime.now(timezone.utc)
+    if not os.path.exists(cartella):
+        return
     for fn in os.listdir(cartella):
         if not (fn.startswith(".vpn") and fn.endswith(".txt")):
             continue
         with open(os.path.join(cartella, fn), encoding="utf-8") as f:
             for riga in f:
                 try:
-                    ip, ora = riga.strip().split("|")
-                    quando = datetime.fromisoformat(ora)
-                    if quando > limite:
-                        _stato["sospesi"][ip] = max(quando, _stato["sospesi"].get(ip, quando))
+                    parti = riga.strip().split("|")
+                    if len(parti) == 2:
+                        ip, ora = parti
+                        fino = datetime.fromisoformat(ora)
+                    elif len(parti) == 3:
+                        ip, ora, ore = parti
+                        fino = datetime.fromisoformat(ora) + timedelta(hours=float(ore))
+                    else:
+                        continue
+                    if fino > now:
+                        _stato["sospesi"][ip] = max(fino, _stato["sospesi"].get(ip, fino))
                 except (ValueError, TypeError):
                     continue
 
 
-def sospendi(ip: str | None = None) -> None:
+def sospendi(ip: str | None = None, ore: float | None = None) -> None:
+    """Sospende l'IP (quello in uso se non indicato) per `ore` (default: ORE_SOSPENSIONE_BLOCCO = 24h)."""
     ip = ip or _stato["id"]
-    if not ip:
+    durata_ore = ORE_SOSPENSIONE_BLOCCO if ore is None else ore
+    if not ip or durata_ore <= 0:
         return
-    _stato["sospesi"][ip] = datetime.now(timezone.utc)
+    _stato["guasti"].add(ip)
+    scadenza = datetime.now(timezone.utc) + timedelta(hours=durata_ore)
+    _stato["sospesi"][ip] = max(scadenza, _stato["sospesi"].get(ip, scadenza))
     if _stato["file"]:
+        os.makedirs(os.path.dirname(_stato["file"]), exist_ok=True)
         with open(_stato["file"], "w", encoding="utf-8") as f:
             f.writelines(f"{i}|{t.isoformat(timespec='seconds')}\n" for i, t in sorted(_stato["sospesi"].items()))
 
 
 def _sospeso(ip: str) -> bool:
-    t = _stato["sospesi"].get(ip)
-    return t is not None and datetime.now(timezone.utc) - t < timedelta(hours=ORE_SOSPENSIONE)
+    scadenza = _stato["sospesi"].get(ip)
+    return scadenza is not None and datetime.now(timezone.utc) < scadenza
 
 
 def _collega(server: dict) -> bool:
@@ -200,6 +216,20 @@ def _collega(server: dict) -> bool:
     return True
 
 
+def _naviga(proxy: str) -> bool:
+    try:
+        return requests.get(SITO_NEUTRO, proxies={"https": proxy}, timeout=20).status_code == 200
+    except requests.RequestException:
+        return False
+
+
+def _scarta(server: dict, motivo: str) -> None:
+    _stato["guasti"].add(server["id"])
+    durata = f", sospesa per {ORE_SOSPENSIONE} ore" if ORE_SOSPENSIONE > 0 else ""
+    print(f"  VPN {server['nome']}: {motivo}{durata}, provo la prossima.", flush=True)
+    sospendi(server["id"], ore=ORE_SOSPENSIONE)
+
+
 def collegamenti(massimo: int):
     if not disponibile():
         return
@@ -210,17 +240,19 @@ def collegamenti(massimo: int):
         if provati >= massimo:
             break
         provati += 1
-        _stato["guasti"].add(s["id"])
         try:
             ok = _collega(s)
         except (OSError, subprocess.SubprocessError):
             ok = False
         if not ok:
-            print(f"  VPN {s['nome']}: non si collega, sospesa per {ORE_SOSPENSIONE} ore", flush=True)
-            sospendi(s["id"])
+            _scarta(s, "non si collega")
             continue
         _stato.update(server=s["nome"], id=s["id"])
-        yield f"http://127.0.0.1:{_avvia_proxy_locale()}"
+        proxy = f"http://127.0.0.1:{_avvia_proxy_locale()}"
+        if not _naviga(proxy):
+            _scarta(s, "si collega ma non naviga")
+            continue
+        yield proxy
     chiudi()
 
 
